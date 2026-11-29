@@ -17,8 +17,6 @@
 ;(function () {
   var html = document.documentElement
   var page = /mobile\.html$/.test(location.pathname) ? 'mobile' : 'desktop'
-  // /v2 is the same site with the picture hero; keep visitors inside it when switching boards
-  var base = /^\/v2(\/|$)/.test(location.pathname) ? '/v2' : ''
   var BOARD = { desktop: { w: 1440, h: 900 }, mobile: { w: 390, h: 844 } }
   // pinned frames may lose this much at the bottom before we shrink further
   var CROP = { desktop: 0.04, mobile: 0.02 }
@@ -45,8 +43,8 @@
     var s = screenSize()
     var want = boardFor(s)
     if (want !== page) {
-      // relative when at the site root, so it works wherever the site is hosted (e.g. a /repo/ subpath)
-      location.replace((base ? base + (want === 'mobile' ? '/mobile.html' : '/') : (want === 'mobile' ? 'mobile.html' : './')) + location.search + location.hash)
+      // relative, so it works wherever the site is hosted (e.g. a /repo/ subpath)
+      location.replace((want === 'mobile' ? 'mobile.html' : './') + location.search + location.hash)
       return
     }
     var b = BOARD[page]

@@ -4,13 +4,14 @@
  * The design's hero logic (hb in renderVals) still runs and still computes,
  * every frame, the tower's box, tilt, scan line and callouts. This module
  * reads that box from the DOM and frames a 3D camera so the GLB fills it
- * exactly, then hides the flat cutout and line drawing. Layout, copy,
- * callouts and timing all stay the design's.
+ * exactly. The design's flat tower images are not loaded at all: the pages
+ * carry empty, marked slots (data-isa="tw-cut" / "tw-line") and the tower-free
+ * sky plate as the backdrop. Layout, copy, callouts and timing stay the design's.
  *
  * Rules from the brief:
  *  - no 360 spin: the design's sway becomes a small orbit, clamped
  *  - the roof is never seen from above: the eye always stays below the crown
- *  - one building: the hero backdrop swaps to the tower-free sky plate
+ *  - one building: only the 3D tower; the backdrop is the tower-free sky plate
  */
 import * as THREE from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
@@ -28,7 +29,6 @@ export const HERO3D = {
    * gain: tune 0.4–1.5 by eye against the render. Set json to '' to fall back to live lights.
    */
   lightmaps: { json: './models/lightmaps/lightmaps.json', gain: 0.85, keyLight: 0.25, fillLight: 0.1 },
-  plate: './assets/sky-plate.jpg',
   /** crown top in the GLB, metres (handoff says 200; v2 measures 195.8) */
   height: 196,
   /** a little narrower than the reference camera so the crown doesn't foreshorten away */
@@ -250,12 +250,12 @@ function applyFraming(cam: THREE.PerspectiveCamera, o: { top: number; bot: numbe
 }
 
 type Read = { x: number; y: number; w: number; h: number; ry: number; rx: number; scanY: number; scanO: number; opacity: string }
-type Els = { container: HTMLElement; before: HTMLElement; alive: () => boolean; plate: HTMLImageElement | null; read: () => Read | null }
+type Els = { container: HTMLElement; before: HTMLElement; alive: () => boolean; read: () => Read | null }
 type Layout = { name: string; frameW: number; frameH: number; bandPx: number; featherPx: number; maxDpr: number; flatCss: string; find: () => Els | null }
 
-const CUT = '071a923d6fdc9229a9386bbec89d4317'
-const LINE = '69b048cf8aa4f3e4165ae9466126c943'
-const RENDER = '011ef5cbfb41f0246d673125863485ee'
+// the design's tower slots, kept empty in the pages (no flat tower picture is ever requested)
+const CUT = '[data-isa="tw-cut"]'
+const LINE = '[data-isa="tw-line"]'
 
 /** Desktop board (1440 x 900): the design writes the tower box into inline styles every frame. */
 const DESKTOP: Layout = {
@@ -265,22 +265,17 @@ const DESKTOP: Layout = {
   bandPx: HERO3D.bandPx,
   featherPx: HERO3D.featherPx,
   maxDpr: 2,
-  flatCss: `html.isa-3d-on #hero img[src*="${CUT}"],html.isa-3d-on #hero img[src*="${LINE}"]{visibility:hidden!important}`,
+  flatCss: `#hero img${CUT},#hero img${LINE}{visibility:hidden!important}`,
   find() {
-    const cut = document.querySelector<HTMLImageElement>(`#hero img[src*="${CUT}"]`)
+    const cut = document.querySelector<HTMLImageElement>(`#hero img${CUT}`)
     if (!cut) return null
     const tw = cut.parentElement as HTMLElement
     const layer = tw.parentElement as HTMLElement
     const scan = [...layer.children].find((c) => (c as HTMLElement).style.boxShadow?.includes('18px')) as HTMLElement | undefined
-    const plate =
-      [...document.querySelectorAll<HTMLImageElement>(`#hero img[src*="${RENDER}"], #hero img[src*="sky-plate"]`)].find((i) =>
-        i.parentElement?.style.width.startsWith('1760'),
-      ) ?? null
     return {
       container: layer,
       before: tw,
       alive: () => tw.isConnected,
-      plate,
       read() {
         const st = tw.style
         const tf = st.transform || ''
@@ -308,7 +303,7 @@ const MOBILE: Layout = {
   bandPx: 40,
   featherPx: 50,
   maxDpr: 1.5,
-  flatCss: 'html.isa-3d-on .hb .twr,html.isa-3d-on .hb .twl{visibility:hidden!important}',
+  flatCss: '.hb .twr,.hb .twl{visibility:hidden!important}',
   find() {
     const stage = document.querySelector<HTMLElement>('.hb .stage')
     const tw = stage?.querySelector<HTMLElement>('.tw')
@@ -319,7 +314,6 @@ const MOBILE: Layout = {
       // after the tower box: on mobile the backdrop plate lives inside it and must stay behind the 3D
       before: (tw.nextElementSibling as HTMLElement) ?? tw,
       alive: () => tw.isConnected,
-      plate: stage.querySelector<HTMLImageElement>('.hri'),
       read() {
         const sr = stage.getBoundingClientRect()
         if (!sr.width) return null
@@ -347,7 +341,7 @@ async function start() {
   let L: Layout | null = null
   while (!L) {
     if (document.querySelector('.hb .stage .tw')) L = MOBILE
-    else if (document.querySelector(`#hero img[src*="${CUT}"]`)) L = DESKTOP
+    else if (document.querySelector(`#hero img${CUT}`)) L = DESKTOP
     else await new Promise((r) => setTimeout(r, 100))
   }
   const layout = L
@@ -375,11 +369,7 @@ async function start() {
   const flatCss = document.createElement('style')
   flatCss.textContent = layout.flatCss
   document.head.appendChild(flatCss)
-  const hideFlat = () => {
-    document.documentElement.classList.add('isa-3d-on')
-    const plate = els?.plate
-    if (plate && !plate.src.includes('sky-plate')) plate.src = HERO3D.plate
-  }
+  const hideFlat = () => document.documentElement.classList.add('isa-3d-on')
   let last = ''
   while (!bind()) await new Promise((r) => setTimeout(r, 100))
 
@@ -534,7 +524,7 @@ async function start() {
     },
   }
 
-  // one building: hide the flat tower and line drawing, swap the backdrop to the tower-free plate
+  // the 3D tower takes over the hero
   ready = true
   bind()
   hideFlat()
@@ -572,6 +562,4 @@ async function start() {
   tick()
 }
 
-// Version 4 keeps the design's original picture hero: the server on port 5184 (VITE_HERO=picture), or any /v2 path
-const pictureHero = import.meta.env.VITE_HERO === 'picture' || location.pathname.startsWith('/v2')
-if (!pictureHero) start().catch((e) => console.error('[isabella] 3D hero failed, keeping the flat hero', e))
+start().catch((e) => console.error('[isabella] 3D hero failed', e))

@@ -7,8 +7,7 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "postinstall": "node scripts/copy-draco.mjs",
-    "dev:v4": "VITE_HERO=picture vite"
+    "postinstall": "node scripts/copy-draco.mjs"
   },
   "dependencies": {
     "@react-three/drei": "^10.7.9",
