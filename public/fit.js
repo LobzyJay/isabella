@@ -45,7 +45,8 @@
     var s = screenSize()
     var want = boardFor(s)
     if (want !== page) {
-      location.replace(base + (want === 'mobile' ? '/mobile.html' : '/') + location.search + location.hash)
+      // relative when at the site root, so it works wherever the site is hosted (e.g. a /repo/ subpath)
+      location.replace((base ? base + (want === 'mobile' ? '/mobile.html' : '/') : (want === 'mobile' ? 'mobile.html' : './')) + location.search + location.hash)
       return
     }
     var b = BOARD[page]

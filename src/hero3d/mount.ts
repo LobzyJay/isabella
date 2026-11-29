@@ -20,14 +20,14 @@ import { EffectComposer, RenderPass, EffectPass, BloomEffect, ToneMappingEffect,
 
 export const HERO3D = {
   /** Isabella v3: v2 geometry with the render's diffuse light baked into lightmaps, plants fitted. */
-  model: '/models/isabella_v3.glb',
-  modelMobile: '/models/isabella_v3.glb',
+  model: './models/isabella_v3.glb',
+  modelMobile: './models/isabella_v3.glb',
   /**
    * Baked lighting (v3 handoff). The maps already hold the diffuse light, so the direct lights drop
    * to a whisper (otherwise light counts twice); the sky env stays for the glossy sheen and glass.
    * gain: tune 0.4–1.5 by eye against the render. Set json to '' to fall back to live lights.
    */
-  lightmaps: { json: '/models/lightmaps/lightmaps.json', gain: 0.85, keyLight: 0.25, fillLight: 0.1 },
+  lightmaps: { json: './models/lightmaps/lightmaps.json', gain: 0.85, keyLight: 0.25, fillLight: 0.1 },
   plate: './assets/sky-plate.jpg',
   /** crown top in the GLB, metres (handoff says 200; v2 measures 195.8) */
   height: 196,
@@ -408,7 +408,7 @@ async function start() {
   const bloom = new BloomEffect({ mipmapBlur: true, intensity: HERO3D.bloom.intensity, luminanceThreshold: HERO3D.bloom.threshold, luminanceSmoothing: HERO3D.bloom.smoothing })
   composer.addPass(new EffectPass(camera, bloom, new ToneMappingEffect({ mode: ToneMappingMode.NEUTRAL })))
 
-  const draco = new DRACOLoader().setDecoderPath('/draco/')
+  const draco = new DRACOLoader().setDecoderPath('./draco/')
   const [gltf, lm] = await Promise.all([
     new GLTFLoader().setDRACOLoader(draco).loadAsync(layout.name === 'mobile' ? HERO3D.modelMobile : HERO3D.model),
     HERO3D.lightmaps.json ? fetch(HERO3D.lightmaps.json).then((r) => (r.ok ? r.json() : null)).catch(() => null) : Promise.resolve(null),
@@ -441,7 +441,7 @@ async function start() {
       const e = m.isMesh ? baked.get(m.material as THREE.Material) : undefined
       if (!e) return
       if (!tex.has(e.file)) {
-        const t = tl.load('/models/' + e.file, () => { last = '' })
+        const t = tl.load('./models/' + e.file, () => { last = '' })
         t.flipY = false // glTF UV convention
         t.colorSpace = THREE.SRGBColorSpace // stored sRGB-encoded
         t.channel = 1 // TEXCOORD_1
