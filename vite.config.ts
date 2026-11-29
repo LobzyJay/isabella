@@ -41,8 +41,9 @@ export default defineConfig({
   build: {
     assetsDir: 'build',
     rollupOptions: {
-      input: { hero3d: 'src/hero3d/mount.ts' },
-      output: { entryFileNames: 'hero3d.js' },
+      input: { hero3d: 'src/hero3d/mount.ts', journey: 'journey.html', journey25d: 'journey-25d.html' },
+      // the hero keeps a fixed name (the design pages point at it); the journey page gets hashed files
+      output: { entryFileNames: (c) => (c.name === 'hero3d' ? 'hero3d.js' : 'build/[name]-[hash].js') },
     },
   },
   server: { port: 5183, strictPort: true },

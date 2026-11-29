@@ -14,3 +14,7 @@ archive/
 .DS_Store
 *.log
 .env*
+.gstack/
+
+# dev-only look-dev tower export (from the scratchpad .blend), never shipped
+public/assets/3d/lookdev/
