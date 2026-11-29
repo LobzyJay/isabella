@@ -100,6 +100,11 @@ div:has(> .ms){height:auto!important;overflow:visible!important;margin-left:var(
 /* Sujimoto line: Isabella sits in her card like the other towers */
 .lci:has(> .lcis){overflow:hidden!important}
 .lcis{left:0!important;bottom:auto!important;top:0!important;width:100%!important;height:100%!important;transform:none!important;object-fit:cover!important;object-position:50% 50%!important;-webkit-mask-image:none!important;mask-image:none!important}
+/* the sticky header spans the screen on tablets (the board is narrower there) */
+.hdr{margin-left:calc(-1 * var(--isa-bleed,0px))!important;margin-right:calc(-1 * var(--isa-bleed,0px))!important}
+/* sideways rows run to the screen edges on tablets; the first card still lines up with the text */
+#m-residences .row{margin-left:calc(-24px - var(--isa-bleed,0px))!important;margin-right:calc(-24px - var(--isa-bleed,0px))!important;padding-left:calc(24px + var(--isa-bleed,0px))!important;padding-right:calc(24px + var(--isa-bleed,0px))!important;scroll-padding-left:calc(24px + var(--isa-bleed,0px))}
+#m-location .map{margin-left:calc(-24px - var(--isa-bleed,0px))!important;margin-right:calc(-24px - var(--isa-bleed,0px))!important}
 </style>
 <script src="./mobile.js"></script><script src="./ready.js"></script>
 <script type="module" src="/src/hero3d/mount.ts"></script>

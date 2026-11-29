@@ -409,3 +409,107 @@
   new MutationObserver(swap).observe(document.documentElement, { childList: true, subtree: true })
   swap()
 })()
+
+/*
+ * Width that adapts (phone board).
+ * - The page fills the phone's width (fit.js). Sections run edge to edge on wider screens too:
+ *   each one's background colour extends past the board to the screen edges.
+ * - The pinned frames (hero, building, House of Sujimoto, letter) were drawn 844px tall. On a
+ *   shorter screen the frame scales to the screen height, but stays full width: its full-bleed
+ *   layers stretch, and its content is shifted to the centre. Nothing is cut at the bottom.
+ */
+;(function () {
+  var H = 844
+  var root, frames = [], s = 1
+
+  function bleed() {
+    if (!root) return
+    Array.prototype.forEach.call(root.children, function (sec) {
+      if (sec.__isaBleed) return
+      var bg = getComputedStyle(sec).backgroundColor
+      if (!bg || bg === 'rgba(0, 0, 0, 0)' || bg === 'transparent') return
+      sec.__isaBleed = true
+      sec.style.boxShadow = '0 0 0 100vmax ' + bg
+      sec.style.clipPath = 'inset(0 -100vmax)'
+    })
+  }
+
+  // How each child of a frame behaves is measured, not guessed: its width at the design's 390px,
+  // then again once the frame is widened. Full-bleed layers (inset 0) stretch, which is what we
+  // want; pieces pinned to both sides get centred margins so they keep their design width;
+  // fixed-width pieces shift to the centre.
+  function reset(c) { c.style.translate = ''; c.style.marginLeft = ''; c.style.marginRight = '' }
+
+  function shape(frame) {
+    var w = frame.parentElement.clientWidth || 390
+    var kids = Array.prototype.slice.call(frame.children)
+    // the frame spans the whole screen (wider than the board on tablets), in board px
+    var z = parseFloat(document.documentElement.style.zoom) || 1
+    var screenW = Math.max(w, innerWidth / z)
+    if (s >= 0.999 && screenW - w < 1) {
+      frame.style.zoom = ''
+      frame.style.width = ''
+      frame.style.marginLeft = ''
+      kids.forEach(reset)
+      return
+    }
+    // baseline at the design width, once per child
+    var fresh = kids.filter(function (c) { return c.__isaW === undefined })
+    if (fresh.length) {
+      var keepW = frame.style.width, keepZ = frame.style.zoom, keepM = frame.style.marginLeft
+      frame.style.width = ''
+      frame.style.zoom = ''
+      frame.style.marginLeft = ''
+      fresh.forEach(function (c) { reset(c); c.__isaW = c.offsetWidth; c.__isaL = c.offsetLeft })
+      frame.style.width = keepW
+      frame.style.zoom = keepZ
+      frame.style.marginLeft = keepM
+    }
+    var W = screenW / s
+    var sx = (W - w) / 2
+    var ml = (-(screenW - w) / 2 / s).toFixed(1) + 'px'
+    if (frame.style.zoom !== String(s)) frame.style.zoom = String(s)
+    if (frame.style.width !== W + 'px') frame.style.width = W + 'px'
+    if (frame.style.marginLeft !== ml) frame.style.marginLeft = ml
+    kids.forEach(function (c) {
+      // already given margins, or grew with the frame: it's pinned to both sides
+      var stretched = c.style.marginLeft !== '' || c.offsetWidth > c.__isaW + 1
+      if (stretched) {
+        if (c.__isaL <= 0 && c.__isaW >= w - 1) { reset(c); return } // full-bleed layer
+        var m = sx.toFixed(1) + 'px'
+        c.style.translate = ''
+        if (c.style.marginLeft !== m) { c.style.marginLeft = m; c.style.marginRight = m }
+      } else {
+        var t = sx.toFixed(1) + 'px 0'
+        if (c.style.translate !== t) c.style.translate = t
+      }
+    })
+  }
+
+  function update() {
+    root = document.querySelector('.ms')
+    if (!root) return
+    bleed()
+    // how far the screen reaches past the board on each side (tablets), in board px
+    var z = parseFloat(document.documentElement.style.zoom) || 1
+    var bleedPx = Math.max(0, (innerWidth / z - root.clientWidth) / 2)
+    document.documentElement.style.setProperty('--isa-bleed', bleedPx.toFixed(1) + 'px')
+    var vh = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--isa-vh')) || H
+    s = Math.min(1, vh / H)
+    frames = Array.prototype.filter.call(root.querySelectorAll('.stage, .lstage'), function (f) {
+      return getComputedStyle(f).position === 'sticky'
+    })
+    frames.forEach(shape)
+  }
+
+  // the runtime renders late, the 3D canvas arrives later still, fit.js re-measures on resize
+  var queued = 0
+  function soon() { if (!queued) queued = requestAnimationFrame(function () { queued = 0; update() }) }
+  // only the page zoom (fit.js, on <html>) and new elements matter; the design's per-frame inline styles don't
+  new MutationObserver(soon).observe(document.documentElement, { attributes: true, attributeFilter: ['style'] })
+  new MutationObserver(soon).observe(document.documentElement, { childList: true, subtree: true })
+  addEventListener('resize', function () { setTimeout(update, 160) })
+  if (screen.orientation) screen.orientation.addEventListener('change', function () { setTimeout(update, 160) })
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', update)
+  else update()
+})()

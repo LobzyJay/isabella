@@ -9,8 +9,9 @@
  * Which board:  phones and portrait tablets (and an unfolded foldable held
  *               upright) get the mobile board; landscape screens get desktop.
  *               Rotating or folding switches live.
- * How big:      the board scales to fit both width and height, and is centred
- *               when height is the limit (the sides take the page colour).
+ * How big:      desktop scales to fit both width and height. The phone board
+ *               always fills a phone's width; its pinned frames fit their own
+ *               height (mobile.js). Tablets cap at 1.5x, sections edge to edge.
  *
  * Testing: add ?desktop or ?mobile to force a board.
  */
@@ -53,7 +54,12 @@
     // whichever side limits the board gets its small allowance, so pinned frames fill the screen;
     // a screen with the board's own shape (1440 x 900) shows it at exactly 1:1
     var z = zw < zh ? Math.min(s.w / (b.w - 2 * SIDE[page]), zh) : Math.min(zw, s.h / (b.h * (1 - CROP[page])))
-    z = page === 'mobile' ? Math.max(0.7, Math.min(2.2, z)) : Math.max(0.45, z)
+    if (page === 'mobile') {
+      // phones: the page always fills the width (the pinned frames fit their own height, mobile.js);
+      // tablets and unfolded foldables: a comfortable reading size, sections run edge to edge
+      z = s.w < 600 ? zw : Math.min(zw, 1.5)
+      z = Math.max(0.7, z)
+    } else z = Math.max(0.45, z)
     html.style.zoom = String(z)
     // centre the board; a negative offset trims its outer margin equally on both sides
     html.style.setProperty('--isa-off', ((s.w / z - b.w) / 2).toFixed(1) + 'px')

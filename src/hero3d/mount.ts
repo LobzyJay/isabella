@@ -315,7 +315,10 @@ const MOBILE: Layout = {
       before: (tw.nextElementSibling as HTMLElement) ?? tw,
       alive: () => tw.isConnected,
       read() {
-        const sr = stage.getBoundingClientRect()
+        // measured against the 3D canvas itself (390 x 844 design px), so it stays exact when the
+        // pinned frame is scaled to the screen height and its content shifted to the centre
+        const frame = stage.querySelector<HTMLElement>('canvas.isa-3d') ?? stage
+        const sr = frame.getBoundingClientRect()
         if (!sr.width) return null
         const k = sr.width / 390 // design px per screen px, whatever the zoom
         const r = tw.getBoundingClientRect()
