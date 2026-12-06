@@ -283,8 +283,12 @@ function drawBirds(list: { b: Heli & { n: number }; t: number; a: number }[], ti
 }
 
 // wait for every shot to be ready before the first reveal, so nothing is ever missing mid-scroll;
-// the loader screen (below) covers this wait instead of leaving a blank page
-Promise.all(shots.map((s) => s.ready)).then(() => document.documentElement.classList.add('jr-ready'))
+// the loader screen (below) covers this wait instead of leaving a blank page.
+// each shot's wait is caught so one failed/slow load can't strand the page forever, and a hard
+// timeout guarantees the reveal fires regardless.
+const allShotsReady = Promise.all(shots.map((s) => s.ready.catch(() => {})))
+const revealTimeout = new Promise<void>((resolve) => setTimeout(resolve, 8000))
+Promise.race([allShotsReady, revealTimeout]).then(() => document.documentElement.classList.add('jr-ready'))
 
 const t0 = performance.now()
 function frame() {
