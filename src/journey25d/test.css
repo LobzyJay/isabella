@@ -1,0 +1,24 @@
+.jr-3d { opacity: 1; z-index: 1; }
+html:not(.jr-ready) .jr-3d { opacity: 0 !important; }
+.jr-3d { transition: opacity .8s ease; }
+.t-heli { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 2; pointer-events: none; }
+.t-tag { position: absolute; z-index: 6; left: 50%; bottom: max(28px, env(safe-area-inset-bottom)); transform: translateX(-50%);
+  padding: 12px 22px; border-radius: 999px; background: var(--glass); border: 1px solid var(--line); backdrop-filter: blur(14px);
+  font-family: var(--serif); letter-spacing: .3em; font-size: 11px; text-transform: uppercase; color: rgba(237,227,208,.85); white-space: nowrap; }
+.t-bar { position: absolute; left: 22px; right: 22px; bottom: -1px; height: 1px; overflow: hidden; }
+.t-bar i { position: absolute; inset: 0; transform-origin: 0 50%; transform: scaleX(0); background: linear-gradient(90deg, transparent, var(--gold-hi) 30%, #f3dfb4); }
+
+/* outro: the scale model turning, scrubbed by scroll, filling the whole screen */
+.jr-outro { position: absolute; inset: 0; z-index: 2; pointer-events: none; opacity: 0; background: #3a2d24; overflow: hidden; }
+.jr-outro .room { display: none; }
+.jr-outro .model { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: 50% 30%; }
+
+/* the progressive blur in the shader now calms the top and bottom, so the shade is lighter */
+.jr-shade { background: linear-gradient(rgba(10,6,5,.32), transparent 20%, transparent 66%, rgba(10,6,5,.42)); }
+
+/* UI cleanup step 1 (docs/journey-ui-cleanup-plan.md): HUD kept; template ornaments out */
+.jr-head small { gap: 0; letter-spacing: .32em; }
+.jr-head small::before, .jr-head small::after { content: none; }
+.jr-head h2 { font-variant: normal; text-shadow: 0 1px 18px rgba(0,0,0,.28); letter-spacing: 0; text-wrap: balance; }
+.jr-hint { font-size: 0; writing-mode: horizontal-tb; right: auto; left: 50%; bottom: 13vh; width: 1px; height: 48px; transform: translateX(-50%);
+  background: linear-gradient(rgba(237,227,208,0), rgba(237,227,208,.7)); }

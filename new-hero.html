@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Isabella · NewHero</title>
+  <meta name="description" content="Isabella in 2.5D: eight shots from the Atlantic to the helipad." />
+</head>
+<body>
+  <header class="jr-top">
+    <a class="jr-logo" href="#journey" aria-label="Isabella, back to the start"><img src="/assets/logo.png" alt="Isabella by Sujimoto" /></a>
+    <a class="jr-reserve" href="#after">Reserve a unit <i aria-hidden="true">→</i></a>
+  </header>
+  <main>
+    <section id="journey" aria-label="The journey: from the Atlantic to the helipad">
+      <div class="jr-stage">
+        <canvas class="jr-3d" aria-hidden="true"></canvas>
+        <canvas class="t-heli" aria-hidden="true"></canvas>
+        <div class="jr-shade" aria-hidden="true"></div>
+        <div class="jr-hud">
+          <div class="jr-where" aria-live="polite"><div class="jr-kicker"><span></span></div><div class="jr-label"></div></div>
+          <div class="jr-level" aria-hidden="true"><div class="jr-ruler"><i></i></div><div><small>Level</small><b>0</b><em></em></div></div>
+          <div class="jr-geo" aria-hidden="true"><div><p>06°25′ N · 03°24′ E</p><small>Victoria Island · Lagos</small></div><div class="jr-compass"><i></i></div></div>
+          <div class="jr-head"><small></small><h2></h2></div>
+          <div class="jr-hint" aria-hidden="true">Scroll to fly</div>
+        </div>
+        <div class="jr-cta">
+          <p>Own a suite in Africa’s tallest apartment project.</p>
+          <a href="#after">Reserve a unit <i aria-hidden="true">→</i></a>
+        </div>
+        <nav class="jr-pill" aria-label="Journey chapters">
+          <div class="jr-chips"></div>
+          <div class="jr-bar" aria-hidden="true"><i></i></div>
+        </nav>
+      </div>
+    </section>
+    <section class="jr-after" id="after"><div><h3>The rest of the one-pager continues here.</h3><p>Concept test: eight shots from docs/journey-art-direction.md, each a render plus a depth map, in 2.5D.</p></div></section>
+  </main>
+  <script type="module" src="/src/journey25d/main.ts"></script>
+</body>
+</html>

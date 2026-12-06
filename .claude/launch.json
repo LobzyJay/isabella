@@ -9,6 +9,17 @@
         "dev"
       ],
       "port": 5183
+    },
+    {
+      "name": "isabella-journey",
+      "runtimeExecutable": "npx",
+      "runtimeArgs": [
+        "vite",
+        "--port",
+        "5184",
+        "--bypass-lock"
+      ],
+      "port": 5184
     }
   ]
 }
