@@ -141,21 +141,21 @@ void main() {
     float pb = (smoothstep(0.84, 1.0, vUv.y) * 5.0 + smoothstep(0.24, 0.0, vUv.y) * 5.0) * uVfx;
     if (pb > 0.4) {
       vec3 acc = col;
-      for (int i = 0; i < 12; i++) {
-        float a = float(i) * 0.5236 + 0.3;
-        float rr = (i < 6 ? 0.5 : 1.0) * pb;
+      for (int i = 0; i < 6; i++) {
+        float a = float(i) * 1.0472 + 0.3;
+        float rr = (i < 3 ? 0.5 : 1.0) * pb;
         acc += texture2D(tImg, gS + vec2(cos(a), sin(a)) * rr * px).rgb;
       }
-      col = mix(col, acc / 13.0, smoothstep(0.4, 2.5, pb));
+      col = mix(col, acc / 7.0, smoothstep(0.4, 2.5, pb));
     }
     // highlight glow: only the bright lights bloom, midtones stay clean
     vec3 glow = vec3(0.0);
-    for (int i = 0; i < 8; i++) {
-      float a = float(i) * 0.7854;
+    for (int i = 0; i < 4; i++) {
+      float a = float(i) * 1.5708;
       vec3 c = texture2D(tImg, gS + vec2(cos(a), sin(a)) * 9.0 * px).rgb;
       glow += max(c - 0.72, 0.0);
     }
-    col += glow / 8.0 * 0.9 * uVfx;
+    col += glow / 4.0 * 0.9 * uVfx;
   }
   // optional light grade (uGrade 0 = the render exactly as delivered)
   float l = dot(col, vec3(0.299, 0.587, 0.114));

@@ -113,7 +113,7 @@ const scrollFor = (p: number) => root.offsetTop + p * (root.offsetHeight - inner
 /* ---------- renderer ---------- */
 const mobile = matchMedia('(max-width: 760px), (pointer: coarse)').matches
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, alpha: false })
-renderer.setPixelRatio(Math.min(mobile ? 1.5 : 2, devicePixelRatio))
+renderer.setPixelRatio(Math.min(mobile ? 1.5 : 1.6, devicePixelRatio))
 renderer.setClearColor('#120a08')
 const scene = new THREE.Scene()
 const cam = new THREE.Camera()
