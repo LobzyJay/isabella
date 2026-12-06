@@ -245,7 +245,9 @@ export function createShot(def: ShotDef, screen: THREE.Vector2): Shot {
     uVfx: { value: new URLSearchParams(location.search).get('vfx') === '0' ? 0 : 1 },
     uMobilePanX: { value: def.mobilePanX ?? 0 },
   }
-  const load = (url: string) =>
+  // a failed load retries with backoff instead of leaving the shot permanently blank: a transient
+  // network hiccup shouldn't cost a chapter its picture for the rest of the session
+  const loadOnce = (url: string) =>
     new Promise<THREE.Texture>((res, rej) =>
       tl.load(url, (t) => {
         t.colorSpace = THREE.NoColorSpace // raw values in, raw values out: colours match the render
@@ -255,12 +257,22 @@ export function createShot(def: ShotDef, screen: THREE.Vector2): Shot {
         res(t)
       }, undefined, rej),
     )
-  const ready = Promise.all([load(def.image), load(def.depth)]).then(([img, dep]) => {
+  const load = async (url: string, attempt = 0): Promise<THREE.Texture> => {
+    try {
+      return await loadOnce(url)
+    } catch (err) {
+      if (attempt >= 5) throw err
+      await new Promise((r) => setTimeout(r, 500 * (attempt + 1)))
+      return load(url, attempt + 1)
+    }
+  }
+  const apply = ([img, dep]: THREE.Texture[]) => {
     uniforms.tImg.value = img
     uniforms.tDepth.value = dep
     const im = img.image as HTMLImageElement
     uniforms.uImg.value.set(im.naturalWidth || im.width, im.naturalHeight || im.height)
-  })
+  }
+  const ready = Promise.all([load(def.image), load(def.depth)]).then(apply)
   const mat = new THREE.ShaderMaterial({ vertexShader: VERT, fragmentShader: FRAG, uniforms, transparent: true, depthTest: false, depthWrite: false })
   const mesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), mat)
   mesh.frustumCulled = false
