@@ -20,7 +20,14 @@ type Beat = {
 
 const CHAPTERS = ['Approach', 'Arrival', 'Façade', 'Residences']
 const J = './journey/'
-const shot = (name: string, o: Omit<ShotDef, 'image' | 'depth'>): ShotDef => ({ image: J + name + '.jpg', depth: J + name + '-depth.png', ...o })
+// phones get a smaller (1000px) jpg so the first reveal doesn't wait on six full-res desktop images
+// over a slow mobile connection; depth maps are already small enough to leave as-is
+const mobile = matchMedia('(max-width: 760px), (pointer: coarse)').matches
+const shot = (name: string, o: Omit<ShotDef, 'image' | 'depth'>): ShotDef => ({
+  image: J + name + (mobile ? '-mobile.jpg' : '.jpg'),
+  depth: J + name + '-depth.png',
+  ...o,
+})
 
 /* Camera keys: shift = parallax (how far the eye moves), pan = where in the picture (−1..1, y +1 = top),
    zoom, dolly = push (near grows faster than far). Keep shift ≤ 0.04 and dolly ≤ 0.3. */
@@ -111,7 +118,6 @@ const progress = () => {
 const scrollFor = (p: number) => root.offsetTop + p * (root.offsetHeight - innerHeight)
 
 /* ---------- renderer ---------- */
-const mobile = matchMedia('(max-width: 760px), (pointer: coarse)').matches
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, alpha: false })
 renderer.setPixelRatio(Math.min(mobile ? 1.5 : 1.6, devicePixelRatio))
 renderer.setClearColor('#120a08')
