@@ -40,18 +40,11 @@ export type Beat = {
 
 export const CHAPTERS = ['Approach', 'Arrival', 'Façade', 'Residences']
 
-export const MODEL = {
-  /** swap to isabella_v4.glb when the new tower lands */
-  desktop: './models/isabella_v3.glb',
-  mobile: './models/isabella_v3.glb',
-  lightmaps: './models/lightmaps/lightmaps.json',
-  height: 196,
-}
 
 const A = './assets/'
 
 /*
- * Placeholder camera paths for the v3 tower (axis at the origin, front faces +z, ground y = 0, top ≈ 196 m).
+ * Placeholder camera paths for the tower (src/hero3d/tower.ts: axis at the origin, front faces +z, ground y = 0, top ≈ 210 m).
  * Consecutive live beats share their joining key so the flight never jumps.
  */
 const K = {

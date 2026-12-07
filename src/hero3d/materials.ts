@@ -11,7 +11,7 @@ export type MaterialName =
   | 'green_0' | 'green_1' | 'green_2' | 'green_3' | 'green_4' | 'green_5' | 'green_6'
   | 'lobby_band_lit' | 'terrace_downlight' | 'planting' | 'palm_trunk' | 'deck_light' | 'asphalt' | 'pavement' | 'terrace_soffit' | 'roof_deck' | 'helipad'
 
-export const ASSET_BASE = '/assets/3d/'
+export const ASSET_BASE = './assets/3d/'   // relative: the built site also runs under a subpath
 export const HDRI_URL = ASSET_BASE + 'hdri/kiara_9_dusk/kiara_9_dusk_1k.hdr'
 
 function tex(loader: THREE.TextureLoader, url: string, repeat: number, srgb = false) {
@@ -360,7 +360,21 @@ export function applyMaterials(root: THREE.Object3D, lib = createMaterials()) {
     const isSlab = /^slab_\d+/.test(mesh.name)
     const swap0 = (m: THREE.Material) => (lib as Record<string, THREE.Material>)[m.name.replace(/\.\d+$/, '')] ?? m
     const swap = (m: THREE.Material) => { const r = swap0(m); return r.name === 'slab_white' && !isSlab ? (lib as any).slab_white_plain : r }
-    mesh.material = Array.isArray(mesh.material) ? mesh.material.map(swap) : swap(mesh.material)
+    // baked AO (blender/export_web.py): the GLB material carries the per-mesh occlusion map on uv1.
+    // The library material is shared, so a baked mesh gets its own copy that keeps the shader hooks.
+    const withAo = (orig: THREE.Material) => {
+      const r = swap(orig)
+      const ao = (orig as THREE.MeshStandardMaterial).aoMap
+      if (!ao || r === orig || !('aoMap' in r)) return r
+      const c = r.clone() as THREE.MeshStandardMaterial
+      c.name = r.name; c.onBeforeCompile = r.onBeforeCompile; c.customProgramCacheKey = r.customProgramCacheKey
+      c.aoMap = ao; c.aoMapIntensity = AO.intensity
+      return c
+    }
+    mesh.material = Array.isArray(mesh.material) ? mesh.material.map(withAo) : withAo(mesh.material)
   })
   return lib
 }
+
+/** Strength of the baked ambient occlusion (it only darkens ambient / environment light). */
+export const AO = { intensity: 1.0 }

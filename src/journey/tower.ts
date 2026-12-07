@@ -1,44 +1,15 @@
 /**
- * The live 3D part of the journey: the GLB tower and a camera that flies around it.
+ * The live 3D part of the journey: the tower and a camera that flies around it.
  *
- * Deliberately separate from src/hero3d/mount.ts (that one frames the tower inside the design's hero box).
- * Look values follow the v3 handoff: blue-hour reflections, baked lightmaps, quiet direct light, no glow.
+ * The model and its look come from the shared loader (src/hero3d/tower.ts), so the journey and the hero
+ * show the same building; this module only adds the scroll-driven camera.
  */
 import * as THREE from 'three'
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
-import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js'
-import { MODEL, type CamKey } from './shots'
-
-const LOOK = {
-  exposure: 0.62,
-  envIntensity: 2.1,
-  lightmapGain: 0.85,
-  emissive: { LED_Amber: 3, Soffit_Amber: 2.2, Interior_Ceiling: 4, Interior_Wall: 1.1, PartyWall: 0.8, Lobby_Interior: 2.5 } as Record<string, number>,
-  ledColor: [1, 0.55, 0.2] as [number, number, number],
-  glass: { opacity: 0.58, railOpacity: 0.18, roughness: 0.05, color: '#8fb0f0' },
-}
+import { type CamKey } from './shots'
+import { loadTower, addLook, TOWER } from '../hero3d/tower'
 
 /** full-frame (36 × 24 mm) focal length → vertical field of view */
 export const mmToFov = (mm: number) => (2 * Math.atan(12 / mm) * 180) / Math.PI
-
-function blueHourEnv() {
-  const c = document.createElement('canvas')
-  c.width = 512
-  c.height = 256
-  const g = c.getContext('2d')!
-  const grad = g.createLinearGradient(0, 0, 0, 256)
-  grad.addColorStop(0, '#0d2a6b')
-  grad.addColorStop(0.35, '#1f4a99')
-  grad.addColorStop(0.49, '#6f8fca')
-  grad.addColorStop(0.5, '#3a3d52')
-  grad.addColorStop(1, '#0e0c10')
-  g.fillStyle = grad
-  g.fillRect(0, 0, 512, 256)
-  const t = new THREE.CanvasTexture(c)
-  t.mapping = THREE.EquirectangularReflectionMapping
-  t.colorSpace = THREE.SRGBColorSpace
-  return t
-}
 
 export type TowerView = {
   /** place the camera for beat `name` at progress t (0..1); falls back to the keys when the GLB has no such camera */
@@ -55,87 +26,18 @@ export async function createTower(canvas: HTMLCanvasElement, mobile: boolean): P
   const renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true, powerPreference: 'high-performance' })
   renderer.setClearColor(0x000000, 0)
   renderer.setPixelRatio(Math.min(mobile ? 1.5 : 2, devicePixelRatio))
-  renderer.toneMapping = THREE.NeutralToneMapping
-  renderer.toneMappingExposure = LOOK.exposure
+  renderer.toneMapping = THREE.ACESFilmicToneMapping
+  renderer.toneMappingExposure = TOWER.exposure
 
   const scene = new THREE.Scene()
-  const pmrem = new THREE.PMREMGenerator(renderer)
-  scene.environment = pmrem.fromEquirectangular(blueHourEnv()).texture
-  scene.environmentIntensity = LOOK.envIntensity
   scene.fog = new THREE.Fog('#1b2440', 900, 2600)
-  const key = new THREE.DirectionalLight('#ffd6a8', 1.2)
-  key.position.set(-220, 180, 300)
-  const fill = new THREE.HemisphereLight('#7d8fc4', '#2a1d14', 0.35)
-  scene.add(key, fill)
+  addLook(scene)
 
   const camera = new THREE.PerspectiveCamera(40, 1, 0.5, 6000)
 
-  const draco = new DRACOLoader().setDecoderPath('./draco/')
-  const [gltf, lm] = await Promise.all([
-    new GLTFLoader().setDRACOLoader(draco).loadAsync(mobile ? MODEL.mobile : MODEL.desktop),
-    fetch(MODEL.lightmaps).then((r) => (r.ok ? r.json() : null)).catch(() => null),
-  ])
-
-  // baked lighting: LM_* parts get their lightmap on the second UV set
-  if (lm) {
-    const tl = new THREE.TextureLoader()
-    const tex = new Map<string, THREE.Texture>()
-    const done = new Set<THREE.Material>()
-    gltf.scene.traverse((o) => {
-      const m = o as THREE.Mesh
-      if (!m.isMesh || !m.geometry.attributes.uv1) return
-      const k = Object.keys(lm).find((n) => m.name === n || m.parent?.name === n)
-      if (!k) return
-      const e = lm[k] as { file: string; lightMapIntensity: number }
-      if (!tex.has(e.file)) {
-        const t = tl.load('./models/' + e.file)
-        t.flipY = false
-        t.colorSpace = THREE.SRGBColorSpace
-        t.channel = 1
-        tex.set(e.file, t)
-      }
-      const mats = (Array.isArray(m.material) ? m.material : [m.material]).map((mat) => {
-        const c = mat.clone() as THREE.MeshStandardMaterial
-        c.name = mat.name
-        c.lightMap = tex.get(e.file)!
-        c.lightMapIntensity = e.lightMapIntensity * LOOK.lightmapGain
-        if (c.name.startsWith('Fascia')) c.emissiveIntensity = 0
-        done.add(c)
-        return c
-      })
-      m.material = Array.isArray(m.material) ? mats : mats[0]
-    })
-    if (done.size) {
-      key.intensity = 0.25
-      fill.intensity = 0.1
-    }
-  }
-
-  gltf.scene.traverse((o) => {
-    const m = o as THREE.Mesh
-    if (!m.isMesh) return
-    for (const mat of (Array.isArray(m.material) ? m.material : [m.material]) as THREE.MeshPhysicalMaterial[]) {
-      const name = mat.name || ''
-      const k = Object.entries(LOOK.emissive).find(([n]) => name.startsWith(n))?.[1]
-      if (k !== undefined && 'emissiveIntensity' in mat) mat.emissiveIntensity = k
-      if (/^LED/.test(name) && mat.emissive) mat.emissive.setRGB(...LOOK.ledColor)
-      if (/^(Glass|RailGlass)/.test(name)) {
-        mat.transmission = 0
-        mat.transparent = true
-        mat.opacity = name.startsWith('Rail') ? LOOK.glass.railOpacity : LOOK.glass.opacity
-        mat.depthWrite = false
-        mat.roughness = LOOK.glass.roughness
-        mat.metalness = 0
-        if (name === 'Glass') mat.color.set(LOOK.glass.color)
-      }
-      if (/^Interior_/.test(name) && m.geometry.attributes.color) {
-        // vertex colour drives the room light, not the diffuse
-        mat.vertexColors = false
-        if (mat.emissive && mat.emissive.getHex() === 0) mat.emissive.setRGB(1, 0.75, 0.45)
-      }
-    }
-  })
-  scene.add(gltf.scene)
+  const tower = await loadTower(mobile)
+  scene.add(tower.root)
+  const gltf = { scene: tower.root, animations: [] as THREE.AnimationClip[], cameras: [] as THREE.Camera[] }
 
   // animated cameras from the 3D session (CAM_01_approach …), sampled by scroll
   const mixer = new THREE.AnimationMixer(gltf.scene)

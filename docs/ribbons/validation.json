@@ -1,0 +1,108 @@
+{
+ "V_W_upper": {
+  "n": 624,
+  "mean_px": 5.97,
+  "p95_px": 16.16,
+  "two_sided": {
+   "curve_to_mask_mean_px": 5.97,
+   "mask_to_curve_mean_px": 14.05,
+   "symmetric_px": 10.01,
+   "mask_px_attributed": 6066
+  }
+ },
+ "V_NW_upper": {
+  "n": 561,
+  "mean_px": 6.67,
+  "p95_px": 20.28,
+  "two_sided": {
+   "curve_to_mask_mean_px": 6.67,
+   "mask_to_curve_mean_px": 12.18,
+   "symmetric_px": 9.43,
+   "mask_px_attributed": 5913
+  }
+ },
+ "V_W_vee": {
+  "n": 1117,
+  "mean_px": 7.01,
+  "p95_px": 16.76,
+  "two_sided": {
+   "curve_to_mask_mean_px": 7.01,
+   "mask_to_curve_mean_px": 12.71,
+   "symmetric_px": 9.86,
+   "mask_px_attributed": 9977
+  }
+ },
+ "V_W_mid": {
+  "n": 436,
+  "mean_px": 5.83,
+  "p95_px": 13.58,
+  "two_sided": {
+   "curve_to_mask_mean_px": 5.83,
+   "mask_to_curve_mean_px": 11.52,
+   "symmetric_px": 8.68,
+   "mask_px_attributed": 3962
+  }
+ },
+ "V_SW_lower": {
+  "n": 224,
+  "mean_px": 11.89,
+  "p95_px": 30.55,
+  "two_sided": {
+   "curve_to_mask_mean_px": 11.89,
+   "mask_to_curve_mean_px": 16.94,
+   "symmetric_px": 14.41,
+   "mask_px_attributed": 1688
+  }
+ },
+ "V_NW_lower": {
+  "n": 1001,
+  "mean_px": 5.83,
+  "p95_px": 13.6,
+  "two_sided": {
+   "curve_to_mask_mean_px": 5.83,
+   "mask_to_curve_mean_px": 8.85,
+   "symmetric_px": 7.34,
+   "mask_px_attributed": 5789
+  }
+ },
+ "V_crown_loop": {
+  "n": 2640,
+  "mean_px": 7.18,
+  "p95_px": 17.01,
+  "two_sided": {
+   "curve_to_mask_mean_px": 7.18,
+   "mask_to_curve_mean_px": 16.12,
+   "symmetric_px": 11.65,
+   "mask_px_attributed": 5126
+  }
+ },
+ "V_crown_arch": {
+  "n": 341,
+  "mean_px": 5.93,
+  "p95_px": 14.27,
+  "two_sided": {
+   "curve_to_mask_mean_px": 5.93,
+   "mask_to_curve_mean_px": 17.53,
+   "symmetric_px": 11.73,
+   "mask_px_attributed": 4187
+  }
+ },
+ "V_terrace": {
+  "n": 1095,
+  "two_sided": {
+   "curve_to_mask_mean_px": 8.19,
+   "mask_to_curve_mean_px": 17.9,
+   "symmetric_px": 13.04,
+   "mask_px_attributed": 8374
+  },
+  "mean_px_skin_evidence_not_applicable": 66.8,
+  "mean_px": 8.19,
+  "note": "terrace strap scored against the terrace evidence (docs: ribbon_fit.terrace_evidence), not the terrace-masked facade evidence"
+ },
+ "ALL": {
+  "n": 8039,
+  "mean_px": 14.99,
+  "p95_px": 88.43
+ },
+ "two_sided_note": "held-out frames; mask->curve gated at 40 full-res px, each skeleton pixel attributed to its nearest strap"
+}
