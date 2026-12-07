@@ -1,0 +1,647 @@
+import bpy, bmesh, math, random, sys, os
+from mathutils import Vector
+random.seed(7)
+OUT = sys.argv[sys.argv.index('--')+1] if '--' in sys.argv else '/tmp/isabella.png'
+
+bpy.ops.wm.read_factory_settings(use_empty=True)
+sc = bpy.context.scene
+col = sc.collection
+
+# ---------- materials ----------
+def mat(name, **kw):
+    m = bpy.data.materials.new(name); m.use_nodes = True
+    p = m.node_tree.nodes['Principled BSDF']
+    for k, v in kw.items(): p.inputs[k].default_value = v
+    return m, p
+
+WHITE, _ = mat('White', **{'Base Color': (0.86, 0.84, 0.8, 1), 'Roughness': 0.28, 'Coat Weight': 0.5, 'Coat Roughness': 0.12})
+RAIL, _ = mat('RailGlass', **{'Base Color': (0.55, 0.68, 0.85, 1), 'Roughness': 0.04, 'Transmission Weight': 0.85, 'IOR': 1.45, 'Alpha': 0.6})
+LEAF, _ = mat('Leaf', **{'Base Color': (0.03, 0.09, 0.03, 1), 'Roughness': 0.6, 'Subsurface Weight': 0.2})
+TRUNK, _ = mat('Trunk', **{'Base Color': (0.15, 0.1, 0.06, 1), 'Roughness': 0.8})
+GROUND, _ = mat('Ground', **{'Base Color': (0.02, 0.02, 0.025, 1), 'Roughness': 0.35})
+WATER, _ = mat('Water', **{'Base Color': (0.6, 0.8, 1, 1), 'Emission Color': (0.6, 0.85, 1, 1), 'Emission Strength': 3.0, 'Roughness': 0.05})
+
+def core_material(name, density=110, strength=7.0):
+    m, p = mat(name, **{'Base Color': (0.04, 0.07, 0.14, 1), 'Roughness': 0.05, 'Metallic': 0.3})
+    nt = m.node_tree; N = nt.nodes; L = nt.links
+    tc = N.new('ShaderNodeTexCoord')
+    grad = N.new('ShaderNodeTexGradient'); grad.gradient_type = 'RADIAL'
+    L.new(tc.outputs['Object'], grad.inputs['Vector'])
+    mul = N.new('ShaderNodeMath'); mul.operation = 'MULTIPLY'; mul.inputs[1].default_value = density
+    L.new(grad.outputs['Fac'], mul.inputs[0])
+    fr = N.new('ShaderNodeMath'); fr.operation = 'FRACT'; L.new(mul.outputs[0], fr.inputs[0])
+    gt = N.new('ShaderNodeMath'); gt.operation = 'GREATER_THAN'; gt.inputs[1].default_value = 0.14
+    L.new(fr.outputs[0], gt.inputs[0])                     # 1 = pane, 0 = mullion
+    noise = N.new('ShaderNodeTexNoise'); noise.inputs['Scale'].default_value = 0.35
+    L.new(tc.outputs['Object'], noise.inputs['Vector'])
+    ramp = N.new('ShaderNodeValToRGB')
+    ramp.color_ramp.elements[0].color = (1.0, 0.55, 0.16, 1); ramp.color_ramp.elements[0].position = 0.35
+    ramp.color_ramp.elements[1].color = (1.0, 0.86, 0.6, 1);  ramp.color_ramp.elements[1].position = 0.7
+    L.new(noise.outputs['Fac'], ramp.inputs['Fac'])
+    L.new(ramp.outputs['Color'], p.inputs['Emission Color'])
+    rm = N.new('ShaderNodeMapRange'); rm.inputs['To Min'].default_value = 0.45; rm.inputs['To Max'].default_value = 1.0
+    L.new(noise.outputs['Fac'], rm.inputs['Value'])
+    s = N.new('ShaderNodeMath'); s.operation = 'MULTIPLY'; L.new(gt.outputs[0], s.inputs[0]); L.new(rm.outputs[0], s.inputs[1])
+    s2 = N.new('ShaderNodeMath'); s2.operation = 'MULTIPLY'; s2.inputs[1].default_value = strength; L.new(s.outputs[0], s2.inputs[0])
+    L.new(s2.outputs[0], p.inputs['Emission Strength'])
+    return m
+CORE = core_material('Core')
+LED, _ = mat('LED', **{'Base Color': (1, 0.8, 0.5, 1), 'Emission Color': (1.0, 0.68, 0.32, 1), 'Emission Strength': 30.0})
+LOBBY = core_material('Lobby', density=60, strength=9.0)
+
+def link(name, me, m):
+    me.materials.append(m); o = bpy.data.objects.new(name, me); col.objects.link(o); return o
+
+# ---------- shape functions ----------
+A, B = 9.2, 7.6          # tower ellipse half-axes
+FLOORS, FH, Z0 = 22, 2.33, 7.0
+SEG = int(os.environ.get('SEG', 320))   # 320 = HD master; SEG=160 for the light web build
+
+SPINE = -1.13   # centre angle of the glass drum (front-right)
+def smooth(e0, e1, x):
+    x = max(0.0, min(1.0, (x-e0)/(e1-e0))); return x*x*(3-2*x)
+
+def ell(t, a, b):
+    return a*b/math.sqrt((b*math.cos(t))**2 + (a*math.sin(t))**2)
+
+# ---- measured plan: radius table from the 8-view silhouette solve (ref/plan_table.json) ----
+import json as _json
+_PT = _json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'ref', 'plan_table.json')))
+_T = _PT['r_over_h']; _NZ, _NT = _PT['NZ'], _PT['NT']
+for _row in _T:                                   # clamp bad silhouette rows
+    _med = sorted(_row)[len(_row)//2]
+    for _i, _v in enumerate(_row): _row[_i] = min(max(_v, 0.85*_med), 1.15*_med)
+HW = FLOORS*FH + 2.0                              # world height the silhouettes span
+BODY_ZF = 0.55                                    # below this height the body keeps its full mid-tower width
+def measured_r(t, zf):
+    zf = BODY_ZF*(_NZ-1);   # one plate size for the whole body: straight sides, no bulge or taper
+    z0 = int(zf); z1 = min(z0+1, _NZ-1); fz = zf - z0
+    u = (t % (2*math.pi))/(2*math.pi)*_NT; i0 = int(u) % _NT; i1 = (i0+1) % _NT; fu = u - int(u)
+    v = lambda z: _T[z][i0]*(1-fu) + _T[z][i1]*fu
+    return (v(z0)*(1-fz) + v(z1)*fz)*HW*1.07
+
+SPINE2 = SPINE + math.pi                          # second, narrower glass zone on the opposite side
+def glass_mask(t):
+    d1 = abs(math.atan2(math.sin(t - SPINE), math.cos(t - SPINE)))
+    d2 = abs(math.atan2(math.sin(t - SPINE2), math.cos(t - SPINE2)))
+    return max(1 - smooth(0.42, 0.58, d1), 1 - smooth(0.26, 0.4, d2))
+
+def outer_r(t, k):
+    kk = max(0, k - (FLOORS - NCROWN))             # wave only drifts inside the crown; body floors stack dead straight
+    w = 1 + 0.03*math.sin(2*t + 0.22*kk) + 0.02*math.sin(3*t - 0.13*kk + 1.0)
+    c = k - (FLOORS - NCROWN)
+    m = glass_mask(t)*(1 - smooth(NCROWN - 2.0, NCROWN + 0.0, max(0, c)))   # drum runs up to the crown; only the top two slabs wrap over it
+    r = measured_r(t, (k*FH)/HW) * (w*(1-m) + 0.8*m)
+    if c > 0:                      # crown floors swell into a round lobe at the crest (the wave's rounded end)
+        lobe = (0.5 + 0.5*math.cos(t - CREST))**3
+        r = r*(1 + 0.005*c) + 0.17*c*lobe          # each crown floor a little bigger; the top deck is the largest
+    return r
+
+CREST = -0.75             # swoop peaks on the right side, just behind the glass drum
+NCROWN = 8
+GAP = 0.75               # min clear height between crown ribbons
+ROOF_RISE, ROOF_CURL = 4.0, 2.2
+ROOF_DROP = 0.9
+def roof_lift(t, rho=1.0):
+    # breaking wave: rises from the low end to a crest, then curls down over the far edge
+    u = 0.5 + 0.5*rho*math.cos(t - CREST)             # 0 low end .. 1 crest side
+    x = 2*u - 1
+    return (0.15 + ROOF_RISE*u + ROOF_CURL*max(0.0, x)**3
+            - ROOF_DROP*smooth(0.9, 1.0, u)*rho - 0.45*(1 - rho*rho))
+def roof_plan(t):
+    # teardrop: full and round at the high end, tapering at the low end
+    return 0.76 + 0.22*(0.5 + 0.5*math.cos(t - CREST))**1.3
+
+CROWN_RISE = 8.0
+def crown_profile(t):
+    # gentle S in elevation: low end, small hump, then rising to the crest over the lobe
+    x = math.cos(t - CREST); u = 0.5 + 0.5*x
+    hump = 0.18*math.exp(-((math.atan2(math.sin(t - CREST - 2.3), math.cos(t - CREST - 2.3)))**2)/0.35)
+    return u**1.35 + hump
+
+def deck_lift(t, k, rho=1.0):
+    c = k - (FLOORS - NCROWN)
+    if c <= 0: return 0.0
+    amp = CROWN_RISE*(c/NCROWN)**1.3            # wave grows gradually floor by floor
+    u = 0.5 + 0.5*rho*math.cos(t - CREST)
+    ang = lambda d: math.atan2(math.sin(t - CREST - d), math.cos(t - CREST - d))
+    hump = 0.32*math.exp(-ang(2.35)**2/0.22)          # small hump on the low side
+    dip = 0.30*math.exp(-ang(1.45)**2/0.12)           # saddle before the sweep up to the crest
+    return amp*(u**1.45 - 0.42 + rho*(hump - dip)) + 0.9*CROWN_RISE*(c/NCROWN)**2*0.25   # balanced wave: dips on the low side, rises over the crest, spacing stays tight
+
+def crown_raw(t, k):
+    return deck_lift(t, k, 1.0)
+
+def base_dz(t, k):
+    return 0.12*math.sin(t - SPINE + 0.9) + 0.06*math.sin(2*t + 0.18*k)
+
+_memo = {}
+def edge_dz(t, k):
+    key = (round(t, 6), k)
+    if key in _memo: return _memo[key]
+    v = base_dz(t, k) + crown_raw(t, k)
+    if k > FLOORS - NCROWN:     # ribbons may never touch the one below
+        v = max(v, edge_dz(t, k-1) - FH + GAP + 0.26)
+    _memo[key] = v
+    return v
+
+def ring_slab(name, rout, rin, zf, thick, m):
+    """closed band between inner and outer radius functions, warped in z by zf(t)"""
+    bm = bmesh.new(); vs = []
+    for i in range(SEG):
+        t = 2*math.pi*i/SEG; ro, ri, z = rout(t), rin(t), zf(t)
+        c, s = math.cos(t), math.sin(t)
+        vs.append([bm.verts.new((ro*c, ro*s, z)), bm.verts.new((ro*c, ro*s, z+thick)),
+                   bm.verts.new((ri*c, ri*s, z+thick)), bm.verts.new((ri*c, ri*s, z))])
+    for i in range(SEG):
+        a, b = vs[i], vs[(i+1) % SEG]
+        for j in range(4):
+            bm.faces.new((a[j], b[j], b[(j+1) % 4], a[(j+1) % 4]))
+    me = bpy.data.meshes.new(name); bm.to_mesh(me); bm.free()
+    for f in me.polygons: f.use_smooth = True
+    o = link(name, me, m)
+    bv = o.modifiers.new('bevel', 'BEVEL'); bv.width = 0.12; bv.segments = 3; bv.limit_method = 'ANGLE'
+    return o
+
+def wall(name, rf, z0f, z1f, m, seg=SEG):
+    bm = bmesh.new(); bot, top = [], []
+    for i in range(seg):
+        t = 2*math.pi*i/seg; r = rf(t); c, s = math.cos(t), math.sin(t)
+        bot.append(bm.verts.new((r*c, r*s, z0f(t)))); top.append(bm.verts.new((r*c, r*s, z1f(t))))
+    for i in range(seg):
+        j = (i+1) % seg; bm.faces.new((bot[i], bot[j], top[j], top[i]))
+    me = bpy.data.meshes.new(name); bm.to_mesh(me); bm.free()
+    for f in me.polygons: f.use_smooth = True
+    return link(name, me, m)
+
+# HD bush: ~150 individual leaves on a domed cluster + a dark inner volume (own RNG so seeds elsewhere stay stable)
+def bush_mesh(nleaf=150):
+    rng = random.Random(4)
+    bm = bmesh.new()
+    core = bmesh.ops.create_icosphere(bm, subdivisions=2, radius=0.78)
+    for i in range(nleaf):
+        u = rng.random(); th = rng.random()*2*math.pi; ph = math.acos(1 - 1.35*u)      # mostly upper dome
+        n = Vector((math.sin(ph)*math.cos(th), math.sin(ph)*math.sin(th), math.cos(ph)))
+        c = n*rng.uniform(0.82, 1.02)
+        tang = n.cross(Vector((0, 0, 1))); tang = tang.normalized() if tang.length > 1e-3 else Vector((1, 0, 0))
+        tang.rotate(Matrix.Rotation(rng.uniform(-1.2, 1.2), 3, n))
+        side = n.cross(tang).normalized(); L = rng.uniform(0.28, 0.42); W = L*0.32
+        tip = c + tang*L + n*0.06
+        vs = [bm.verts.new(c), bm.verts.new(c + tang*L*0.5 + side*W), bm.verts.new(tip), bm.verts.new(c + tang*L*0.5 - side*W)]
+        bm.faces.new(vs)
+    me = bpy.data.meshes.new('bush'); bm.to_mesh(me); bm.free(); me.materials.append(LEAF)
+    for f in me.polygons: f.use_smooth = True
+    return me
+from mathutils import Matrix
+shrub_me = bush_mesh()
+def shrub_at(p, s):
+    o = bpy.data.objects.new('shrub', shrub_me); col.objects.link(o)
+    o.location = p; o.scale = (s, s, s*0.75); o.rotation_euler = (0, 0, random.random()*6)
+def frond_mesh(nseg=22, L=2.8):
+    """arched rachis with drooping leaflet pairs"""
+    bm = bmesh.new()
+    pt = lambda u: Vector((L*u, 0, 0.9*math.sin(u*math.pi*0.7) - 1.7*u*u))
+    prev = None
+    for i in range(nseg + 1):                       # rachis ribbon
+        u = i/nseg; c = pt(u); w = 0.035*(1 - u) + 0.008
+        row = (bm.verts.new(c + Vector((0, -w, 0))), bm.verts.new(c + Vector((0, w, 0))))
+        if prev: bm.faces.new((prev[0], row[0], row[1], prev[1]))
+        prev = row
+    for i in range(1, nseg):                        # leaflets both sides
+        u = i/nseg; c = pt(u); fwd = (pt(min(u + 0.02, 1)) - c).normalized()
+        ll = 0.75*math.sin(math.pi*min(1, u*1.05)) + 0.12; lw = 0.055
+        for sd in (-1, 1):
+            out = Vector((0.35, sd*1.0, -0.55)).normalized()       # angled forward, out and drooping
+            tip = c + out*ll + fwd*0.1
+            mid = c + out*ll*0.5 + Vector((0, 0, 0.05))
+            perp = fwd*lw
+            bm.faces.new((bm.verts.new(c), bm.verts.new(mid + perp), bm.verts.new(tip), bm.verts.new(mid - perp)))
+    me = bpy.data.meshes.new('frond'); bm.to_mesh(me); bm.free(); me.materials.append(LEAF)
+    for f in me.polygons: f.use_smooth = True
+    return me
+FROND = frond_mesh()
+def palm_at(p, h, fs=1.0):
+    lean = random.uniform(-0.25, 0.25), random.uniform(-0.25, 0.25)
+    bm = bmesh.new(); n = 12; rings = []; NR = 24
+    for k in range(NR + 1):
+        u = k/NR; cx, cy = p[0] + lean[0]*h*u*u, p[1] + lean[1]*h*u*u; r = (0.22 - 0.08*u)*(1 + 0.06*math.cos(k*2.6))
+        rings.append([bm.verts.new((cx + r*math.cos(2*math.pi*a/n), cy + r*math.sin(2*math.pi*a/n), p[2] + h*u)) for a in range(n)])
+    for k in range(NR):
+        for a in range(n):
+            b = (a+1) % n; bm.faces.new((rings[k][a], rings[k][b], rings[k+1][b], rings[k+1][a]))
+    me = bpy.data.meshes.new('trunk'); bm.to_mesh(me); bm.free(); link('trunk', me, TRUNK)
+    top = (p[0] + lean[0]*h, p[1] + lean[1]*h, p[2] + h)
+    for i in range(13):
+        a = i/13*2*math.pi + random.random()*0.3
+        o = bpy.data.objects.new('frond', FROND); col.objects.link(o)
+        o.location = top; o.rotation_euler = (random.uniform(-0.1, 0.1), random.uniform(-0.35, 0.2), a)
+        s_ = random.uniform(0.8, 1.15)*fs; o.scale = (s_, s_, s_)
+
+
+MULL, _ = mat('Mullion', **{'Base Color': (0.16, 0.14, 0.12, 1), 'Metallic': 0.8, 'Roughness': 0.35})
+SOFFIT, _ = mat('Soffit', **{'Base Color': (0.78, 0.76, 0.72, 1), 'Roughness': 0.5})
+
+def bull_slab(name, rout, rin, zf, th, m, arc=16):
+    """slab with a rounded bullnose fascia: flat deck, half-round outer edge, flat soffit"""
+    sec = [('i', 0.0, th)]                                   # (which radius, dr from it, dz)
+    for j in range(arc + 1):                                 # top -> outer -> bottom around the nose
+        a = math.pi/2 - math.pi*j/arc
+        sec.append(('o', -th/2 + (th/2)*math.cos(a), th/2 + (th/2)*math.sin(a)))
+    sec.append(('i', 0.0, 0.0))
+    bm = bmesh.new(); rings = []
+    for i in range(SEG):
+        t = 2*math.pi*i/SEG; ro, ri, z = rout(t), rin(t), zf(t); c, s_ = math.cos(t), math.sin(t)
+        ring = []
+        for which, dr, dz in sec:
+            r = (ri if which == 'i' else ro) + dr
+            ring.append(bm.verts.new((r*c, r*s_, z + dz)))
+        rings.append(ring)
+    n = len(sec)
+    for i in range(SEG):
+        a, b = rings[i], rings[(i+1) % SEG]
+        for j in range(n):
+            bm.faces.new((a[j], b[j], b[(j+1) % n], a[(j+1) % n]))
+    me = bpy.data.meshes.new(name); bm.to_mesh(me); bm.free()
+    for f in me.polygons: f.use_smooth = True
+    return link(name, me, m)
+
+def window_wall(name, rf, z0f, z1f, glass, pitch=0.8, fin=0.12, seg=None):
+    """floor-to-ceiling glazing with real vertical mullion fins (two materials)"""
+    seg = seg or SEG*2
+    bm = bmesh.new(); bot, top = [], []
+    for i in range(seg):
+        t = 2*math.pi*i/seg; r = rf(t); c, s_ = math.cos(t), math.sin(t)
+        bot.append(bm.verts.new((r*c, r*s_, z0f(t)))); top.append(bm.verts.new((r*c, r*s_, z1f(t))))
+    for i in range(seg):
+        j = (i+1) % seg; f = bm.faces.new((bot[i], bot[j], top[j], top[i])); f.material_index = 0
+    # mullions: radial fins every ~pitch along the perimeter
+    per = sum(math.dist(bot[i].co, bot[(i+1) % seg].co) for i in range(seg)); nf = max(8, int(per/pitch))
+    for q in range(nf):
+        t = 2*math.pi*q/nf; r = rf(t); c, s_ = math.cos(t), math.sin(t)
+        za, zb2 = z0f(t), z1f(t)
+        v = [bm.verts.new((r*c, r*s_, za)), bm.verts.new(((r+fin)*c, (r+fin)*s_, za)),
+             bm.verts.new(((r+fin)*c, (r+fin)*s_, zb2)), bm.verts.new((r*c, r*s_, zb2))]
+        f = bm.faces.new(v); f.material_index = 1
+    tb, tt = [], []                                         # transom band at sill height
+    for i in range(seg):
+        t = 2*math.pi*i/seg; r = rf(t) + 0.05; c, s_ = math.cos(t), math.sin(t); zz = z0f(t) + 0.95
+        tb.append(bm.verts.new((r*c, r*s_, zz))); tt.append(bm.verts.new((r*c, r*s_, zz + 0.07)))
+    for i in range(seg):
+        j = (i+1) % seg; f = bm.faces.new((tb[i], tb[j], tt[j], tt[i])); f.material_index = 1
+    me = bpy.data.meshes.new(name); bm.to_mesh(me); bm.free()
+    me.materials.append(glass); me.materials.append(MULL)
+    for f in me.polygons: f.use_smooth = f.material_index == 0
+    o = bpy.data.objects.new(name, me); col.objects.link(o); return o
+
+PLANTER = None
+POST = None
+def posts_along(rf, zf, h, spacing=2.2):
+    """slim balustrade posts along a ring"""
+    global POST
+    if POST is None:
+        bpy.ops.mesh.primitive_cylinder_add(vertices=8, radius=0.035, depth=1.0); c = bpy.context.object
+        c.data.materials.append(MULL); POST = c.data; bpy.data.objects.remove(c)
+    per = sum(math.dist((rf(2*math.pi*i/180)*math.cos(2*math.pi*i/180), rf(2*math.pi*i/180)*math.sin(2*math.pi*i/180)),
+                        (rf(2*math.pi*(i+1)/180)*math.cos(2*math.pi*(i+1)/180), rf(2*math.pi*(i+1)/180)*math.sin(2*math.pi*(i+1)/180))) for i in range(180))
+    n = max(12, int(per/spacing))
+    for q in range(n):
+        t = 2*math.pi*q/n; r = rf(t)
+        o = bpy.data.objects.new('post', POST); col.objects.link(o)
+        o.location = (r*math.cos(t), r*math.sin(t), zf(t) + h/2); o.scale = (1, 1, h)
+def planter_at(p, t, s_):
+    global PLANTER
+    if PLANTER is None:
+        bpy.ops.mesh.primitive_cube_add(size=1); c = bpy.context.object
+        c.data.materials.append(WHITE); PLANTER = c.data; bpy.data.objects.remove(c)
+    o = bpy.data.objects.new('planter', PLANTER); col.objects.link(o)
+    o.location = p; o.rotation_euler = (0, 0, t + math.pi/2); o.scale = (1.3*s_, 0.45*s_, 0.4*s_)
+
+
+def floor_z(t, k, r):
+    """underside height of floor k at plan radius r (the top deck is a curved surface, not its rim height)"""
+    if k < FLOORS: return Z0 + k*FH + edge_dz(t, k)
+    rho = min(1.0, r/(outer_r(t, FLOORS)*0.97))
+    return Z0 + FLOORS*FH + base_dz(t, FLOORS)*rho + deck_lift(t, FLOORS, rho)
+
+DECK_T = 1.1
+PLAZA_TOP = None
+def build_top_deck(ro):
+    global PLAZA_TOP
+    PLAZA_TOP = PLAZA_TOP or mat('PoolCoping', **{'Base Color': (0.8, 0.77, 0.72, 1), 'Roughness': 0.5})[0]
+    """solid pool deck: continuous tilted surface across the whole plan + thick bullnose edge"""
+    zb = Z0 + FLOORS*FH; NRr = 16
+    bm = bmesh.new(); top, bot = [], []
+    for j in range(NRr + 1):
+        rho = 0.001 + 0.999*j/NRr; rt, rb = [], []
+        for i in range(SEG):
+            t = 2*math.pi*i/SEG; r = ro(t)*rho*0.97; c_, s_ = math.cos(t), math.sin(t)
+            z = zb + base_dz(t, FLOORS)*rho + deck_lift(t, FLOORS, rho)
+            rt.append(bm.verts.new((r*c_, r*s_, z + DECK_T))); rb.append(bm.verts.new((r*c_, r*s_, z)))
+        top.append(rt); bot.append(rb)
+    for j in range(NRr):
+        for i in range(SEG):
+            k2 = (i+1) % SEG
+            bm.faces.new((top[j][i], top[j][k2], top[j+1][k2], top[j+1][i]))
+            bm.faces.new((bot[j][i], bot[j+1][i], bot[j+1][k2], bot[j][k2]))
+    me = bpy.data.meshes.new('top_deck'); bm.to_mesh(me); bm.free()
+    for f in me.polygons: f.use_smooth = True
+    link('top_deck', me, WHITE)
+    zf = lambda t: zb + edge_dz(t, FLOORS)
+    bull_slab('top_deck_edge', ro, lambda t: ro(t)*0.96, zf, DECK_T, WHITE)        # thick rounded fascia
+    wall('roof_rail', lambda t: ro(t) - 0.35, lambda t: zf(t) + DECK_T, lambda t: zf(t) + DECK_T + 1.2, RAIL)
+    wall('roof_handrail', lambda t: ro(t) - 0.35, lambda t: zf(t) + DECK_T + 1.18, lambda t: zf(t) + DECK_T + 1.26, MULL)
+    posts_along(lambda t: ro(t) - 0.35, lambda t: zf(t) + DECK_T, 1.22)
+    # pool: a shallow water inset on the high side of the deck
+    WATER_IN = bpy.data.materials.get('Water')
+    bm = bmesh.new(); ring = []
+    R0 = ro(CREST); cx, cy = 0.42*R0*math.cos(CREST), 0.42*R0*math.sin(CREST)
+    for i in range(96):
+        a = 2*math.pi*i/96; px = cx + 0.34*R0*math.cos(a)*math.cos(CREST) - 0.2*R0*math.sin(a)*math.sin(CREST)
+        py = cy + 0.34*R0*math.cos(a)*math.sin(CREST) + 0.2*R0*math.sin(a)*math.cos(CREST)
+        t = math.atan2(py, px); rho = math.hypot(px, py)/(ro(t)*0.97)
+        ring.append(bm.verts.new((px, py, zb + base_dz(t, FLOORS)*rho + deck_lift(t, FLOORS, rho) + DECK_T + 0.03)))
+    for q in range(7):                          # rooftop palms ringing the pool
+        a = 2*math.pi*q/7 + 0.3; px = cx + 0.52*R0*math.cos(a); py = cy + 0.34*R0*math.sin(a)
+        tq = math.atan2(py, px); rq = math.hypot(px, py)
+        if rq > ro(tq)*0.82: continue
+        palm_at((px, py, floor_z(tq, FLOORS, rq) + DECK_T), random.uniform(3.0, 4.2), fs=0.85)
+    ring_pts = [tuple(v.co) for v in ring]
+    bm.faces.new(ring); me = bpy.data.meshes.new('pool'); bm.to_mesh(me); bm.free(); link('pool', me, WATER_IN)
+    cp = bmesh.new(); outer, inner = [], []                                     # stone coping round the pool
+    for x, y, z in ring_pts:
+        d = math.hypot(x - cx, y - cy) or 1; ux, uy = (x - cx)/d, (y - cy)/d
+        outer.append(cp.verts.new((x + ux*0.45, y + uy*0.45, z + 0.08))); inner.append(cp.verts.new((x, y, z + 0.08)))
+    for i in range(len(ring_pts)):
+        j = (i+1) % len(ring_pts); cp.faces.new((inner[i], inner[j], outer[j], outer[i]))
+    me = bpy.data.meshes.new('pool_coping'); cp.to_mesh(me); cp.free(); link('pool_coping', me, PLAZA_TOP)
+
+# ---------- tower floors ----------
+core_r = lambda t: 0.72*sum(measured_r(t, z) for z in (0.2, 0.5, 0.8))/3
+for k in range(FLOORS + 1):
+    zb = Z0 + k*FH
+    shrink = 1.0
+    ro = lambda t, k=k, sh=shrink: outer_r(t, k)*sh
+    zf = lambda t, k=k, zb=zb: zb + edge_dz(t, k)
+    if k == FLOORS:   # roof terrace: same bullnose slab, solid deck, glass balustrade on top
+        build_top_deck(ro)
+    else:
+        bull_slab(f'slab_{k:02d}', ro, lambda t: core_r(t)*0.6, zf, 0.42, WHITE)
+    if k < FLOORS:
+        z_top = lambda t, zf=zf: zf(t) + 0.42
+        z_next = lambda t, k=k: floor_z(t, k+1, min(outer_r(t, k), outer_r(t, k+1)) - 1.15) - 0.05
+        # glass balustrade at the slab edge
+        wall(f'rail_{k:02d}', lambda t, ro=ro: ro(t) - 0.32, z_top, lambda t, z_top=z_top: z_top(t) + 1.05, RAIL)
+        wall(f'handrail_{k:02d}', lambda t, ro=ro: ro(t) - 0.32, lambda t, z_top=z_top: z_top(t) + 1.03, lambda t, z_top=z_top: z_top(t) + 1.09, MULL)
+        posts_along(lambda t, ro=ro: ro(t) - 0.32, z_top, 1.06)
+        # gold LED slot tucked under the nose of each fascia
+        wall(f'ledslot_{k:02d}', lambda t, ro=ro: ro(t) - 0.12, lambda t, zf=zf: zf(t) - 0.01, lambda t, zf=zf: zf(t) + 0.04, LED)
+        # set-back floor-to-ceiling window wall with mullions (balcony depth ~ 1.1 units)
+        if True:
+            sb = 1.15
+            window_wall(f'win_{k:02d}', lambda t, k=k, sb=sb: min(outer_r(t, k), outer_r(t, k+1)) - sb, z_top, z_next, CORE)
+        # planters + shrubs along the balcony edge
+        for qi, t0 in enumerate([SPINE + sg*math.pi*f for f in (0.3, 0.52, 0.74) for sg in (1, -1)] + [SPINE+math.pi*0.94, SPINE-math.pi*0.94]):
+            t = t0 + random.uniform(-0.06, 0.06); r = ro(t) - 0.75
+            pz = zf(t) + 0.42
+            planter_at((r*math.cos(t), r*math.sin(t), pz + 0.2), t, 1.0)
+            # a short palm in some planters: every 3rd floor, alternating sides, sized to the ~1.9 headroom
+            if k < FLOORS - NCROWN and k % 2 == 1 and (qi + k//2) % 3 == 0:    # palms on every 2nd floor, staggered round the tower
+                palm_at((r*math.cos(t), r*math.sin(t), pz + 0.38), 1.45, fs=0.5)
+            else:
+                shrub_at((r*math.cos(t), r*math.sin(t), pz + 0.62), random.uniform(0.45, 0.6))
+
+# glowing core between floor plates (follows warped plates so no gaps)
+top_k = FLOORS
+for k in range(FLOORS-NCROWN, FLOORS):
+    wall(f'crown_core_{k}', lambda t: core_r(t)*0.97, lambda t, k=k: Z0 + k*FH + edge_dz(t, k), lambda t, k=k: floor_z(t, k+1, core_r(t)*0.97) - 0.05, CORE)
+# roof cap
+cap = ring_slab('roof', lambda t: core_r(t)*1.0, lambda t: 0.01, lambda t: Z0 + (FLOORS-NCROWN)*FH + 0.2, 0.3, WHITE)
+
+# crown terrace: planting along the open crown ribbons and a few palms
+for k in range(FLOORS-NCROWN, FLOORS):
+    ro_k = lambda t, k=k: outer_r(t, k)
+    for i in range(16):
+        t = i/16*2*math.pi + random.uniform(-0.1, 0.1)
+        if abs(math.atan2(math.sin(t-SPINE), math.cos(t-SPINE))) < 0.5: continue
+        r = ro_k(t)*random.uniform(0.8, 0.9); z = Z0 + k*FH + edge_dz(t, k) + 0.3
+        z_above = Z0 + (k+1)*FH + edge_dz(t, k+1) if k+1 < FLOORS else Z0 + FLOORS*FH + edge_dz(t, FLOORS)
+        room = z_above - z - 0.5
+        if i % 4 == 0 and room > 1.4:      # short planter palm, kept well under the slab above
+            fs = 0.42; h = min(room - 0.9, 1.3)
+            planter_at((r*0.86*math.cos(t), r*0.86*math.sin(t), z + 0.2), t, 1.0)
+            palm_at((r*0.86*math.cos(t), r*0.86*math.sin(t), z + 0.4), h, fs=fs)
+        else: shrub_at((r*math.cos(t), r*math.sin(t), z+0.45), random.uniform(0.55, 0.85))
+
+def build_roof():
+    zb = Z0 + FLOORS*FH; NRr = 14
+    R = lambda t: outer_r(t, FLOORS)*roof_plan(t)*1.04 + 1.0*math.cos(t - CREST)
+    bm = bmesh.new(); grid = []
+    for j in range(NRr+1):
+        rho = 0.02 + 0.98*j/NRr; ring = []
+        for i in range(SEG):
+            t = 2*math.pi*i/SEG; r = R(t)*rho
+            ring.append(bm.verts.new((r*math.cos(t), r*math.sin(t), zb + roof_lift(t, rho))))
+        grid.append(ring)
+    for j in range(NRr):
+        for i in range(SEG):
+            k2 = (i+1) % SEG; bm.faces.new((grid[j][i], grid[j][k2], grid[j+1][k2], grid[j+1][i]))
+    me = bpy.data.meshes.new('roof_plate'); bm.to_mesh(me); bm.free()
+    for f in me.polygons: f.use_smooth = True
+    o = link('roof_plate', me, WHITE)
+    so = o.modifiers.new('solid', 'SOLIDIFY'); so.thickness = 0.35; so.offset = -1
+    # thick raised bullnose rim
+    rim = ring_slab('roof_rim', lambda t: R(t)*1.02, lambda t: R(t)*0.93,
+                    lambda t: zb + roof_lift(t, 1.0) - 0.4, 0.62, WHITE)
+    rim.modifiers['bevel'].width = 0.33; rim.modifiers['bevel'].segments = 6
+    wall('roof_led', lambda t: R(t)*1.0, lambda t: zb + roof_lift(t, 1.0) - 0.42, lambda t: zb + roof_lift(t, 1.0) - 0.3, LED)
+
+# ---------- podium ----------
+PA, PB, PZ = 12.2, 10.2, Z0 - 2.1
+pod_r = lambda t: ell(t, PA, PB)*(1 + 0.05*math.sin(2*t+0.8))
+canopy = ring_slab('canopy', pod_r, lambda t: 0.01, lambda t: PZ + 0.5*math.sin(3*t+0.5) - 0.3, 2.1, WHITE)
+wall('canopy_ledslot', lambda t: pod_r(t) - 0.25, lambda t: PZ + 0.5*math.sin(3*t+0.5) - 0.32, lambda t: PZ + 0.5*math.sin(3*t+0.5) - 0.24, LED)
+canopy.modifiers['bevel'].width = 0.7
+wall('canopy_led', lambda t: pod_r(t)*1.0, lambda t: PZ + 0.5*math.sin(3*t+0.5) - 0.06, lambda t: PZ + 0.5*math.sin(3*t+0.5) + 0.08, LED); canopy.modifiers['bevel'].segments = 5
+window_wall('lobby', lambda t: ell(t, PA*0.62, PB*0.62), lambda t: 0.3, lambda t: PZ + 0.1, LOBBY, pitch=0.9, fin=0.18, seg=200)
+def tree_column(name, x, y, h, r0=0.42, r1=3.1):
+    bm = bmesh.new(); rings = []; n = 24; steps = 16
+    for k in range(steps+1):
+        z = h*k/steps; r = r0 + (r1-r0)*(k/steps)**4.0
+        rings.append([bm.verts.new((x+r*math.cos(2*math.pi*a/n), y+r*math.sin(2*math.pi*a/n), z)) for a in range(n)])
+    for k in range(steps):
+        for a in range(n):
+            b = (a+1) % n; bm.faces.new((rings[k][a], rings[k][b], rings[k+1][b], rings[k+1][a]))
+    me = bpy.data.meshes.new(name); bm.to_mesh(me); bm.free()
+    for f in me.polygons: f.use_smooth = True
+    link(name, me, WHITE)
+for i in range(9):
+    t = i/9*2*math.pi + 0.25; r = ell(t, PA*0.8, PB*0.8)
+    tree_column(f'col_{i}', r*math.cos(t), r*math.sin(t), PZ + 0.2 + 0.55*math.sin(3*t+0.5))
+# planting ring on canopy top
+for i in range(90):
+    t = random.random()*2*math.pi; r = pod_r(t)*random.uniform(0.72, 0.95)
+    shrub_at((r*math.cos(t), r*math.sin(t), PZ+1.6), random.uniform(0.5, 0.85))
+random.seed(33)   # ground planting has its own seed so crown edits never move it
+# plinth + ground palms
+ring_slab('plinth', lambda t: ell(t, PA*0.92, PB*0.92), lambda t: 0.01, lambda t: 0.0, 0.3, WHITE)
+PLAZA, _ = mat('Plaza', **{'Base Color': (0.55, 0.52, 0.48, 1), 'Roughness': 0.45})
+ring_slab('plaza', lambda t: ell(t, PA*1.9, PB*1.6), lambda t: ell(t, PA*0.92, PB*0.92), lambda t: -0.05, 0.12, PLAZA)
+ring_slab('waterfront_edge', lambda t: ell(t, PA*1.98, PB*1.68), lambda t: ell(t, PA*1.9, PB*1.6), lambda t: -0.05, 0.35, WHITE)
+for i in range(9):
+    t = -math.pi/2 + (i-4)*0.32; r = ell(t, PA*0.88, PB*0.88)
+    palm_at((r*math.cos(t), r*math.sin(t), 0.3), random.uniform(4.5, 6.5))
+for i in range(40):
+    t = random.random()*2*math.pi; r = ell(t, PA*0.9, PB*0.9)
+    shrub_at((r*math.cos(t), r*math.sin(t), 0.6), random.uniform(0.6, 1.1))
+for rr, hh, zz in ((2.6, 0.45, 0.1), (1.5, 0.35, 0.55), (0.7, 0.3, 0.9)):        # tiered fountain basins
+    ring_slab('fountain_basin', lambda t, rr=rr: rr, lambda t, rr=rr: rr*0.86, lambda t, zz=zz: zz - 0.0 + 0.0*t, hh, WHITE).location = (0, -PB*1.22, 0)
+bpy.ops.mesh.primitive_cylinder_add(vertices=48, radius=2.25, depth=0.12, location=(0, -PB*1.22, 0.42))
+bpy.context.object.data.materials.append(WATER)
+
+bpy.ops.mesh.primitive_plane_add(size=600, location=(0, 0, 0))
+bpy.context.object.data.materials.append(GROUND)
+
+# ---------- world: blue-hour gradient ----------
+w = bpy.data.worlds.new('BlueHour'); sc.world = w; w.use_nodes = True
+N = w.node_tree.nodes; L = w.node_tree.links; bg = N['Background']
+tc = N.new('ShaderNodeTexCoord'); sep = N.new('ShaderNodeSeparateXYZ')
+L.new(tc.outputs['Generated'], sep.inputs[0])
+ramp = N.new('ShaderNodeValToRGB'); cr = ramp.color_ramp
+cr.elements[0].position = 0.48; cr.elements[0].color = (0.006, 0.006, 0.01, 1)
+cr.elements[1].position = 0.85; cr.elements[1].color = (0.008, 0.011, 0.035, 1)   # #151a33-ish
+e = cr.elements.new(0.505); e.color = (0.12, 0.05, 0.03, 1)                        # warm glow at horizon
+e = cr.elements.new(0.56);  e.color = (0.012, 0.026, 0.1, 1)                       # #1d2d5c-ish
+mr = N.new('ShaderNodeMapRange'); mr.inputs['From Min'].default_value = -1; mr.inputs['From Max'].default_value = 1
+L.new(sep.outputs['Z'], mr.inputs['Value']); L.new(mr.outputs['Result'], ramp.inputs['Fac'])
+L.new(ramp.outputs['Color'], bg.inputs['Color']); bg.inputs['Strength'].default_value = 1.6
+
+# ---------- lights ----------
+def area(name, loc, rot, energy, color, size):
+    d = bpy.data.lights.new(name, 'AREA'); d.energy = energy; d.color = color; d.size = size
+    o = bpy.data.objects.new(name, d); col.objects.link(o); o.location = loc; o.rotation_euler = rot
+area('Key', (-60, -70, 50), (math.radians(55), 0, math.radians(-40)), 120000, (1.0, 0.85, 0.7), 30)
+area('Rim', (50, 60, 70), (math.radians(-55), 0, math.radians(140)), 160000, (0.55, 0.68, 1.0), 40)
+
+# ---------- camera ----------
+cd = bpy.data.cameras.new('Cam'); cd.lens = 165; cd.clip_end = 3000; cd.sensor_fit = 'VERTICAL'; cd.sensor_height = 24
+cam = bpy.data.objects.new('Cam', cd); col.objects.link(cam); sc.camera = cam
+cam.location = (38, -118, 4)
+tgt = Vector((0, 0, 34)); cam.rotation_euler = (tgt - cam.location).to_track_quat('-Z', 'Y').to_euler()
+
+# ---------- render ----------
+r = sc.render; r.engine = 'CYCLES'; r.resolution_x, r.resolution_y = 900, 1400
+sc.cycles.samples = 96; sc.cycles.use_denoising = True
+try:
+    pr = bpy.context.preferences.addons['cycles'].preferences; pr.compute_device_type = 'METAL'; pr.get_devices()
+    for d in pr.devices: d.use = True
+    sc.cycles.device = 'GPU'
+except Exception as ex: print('GPU fallback', ex)
+sc.view_settings.view_transform = 'AgX'; sc.view_settings.look = 'AgX - Medium High Contrast'
+r.filepath = OUT
+if '--export' in sys.argv:          # GLB for the web: named parts, modifiers applied, no ground/lights/camera
+    for o in list(sc.objects):
+        if o.type != 'MESH' or o.name.startswith('Plane'): bpy.data.objects.remove(o)
+    root = bpy.data.objects.new('Isabella', None); col.objects.link(root)
+    top = max((o.matrix_world @ Vector(c)).z for o in sc.objects if o.type == 'MESH' for c in o.bound_box)
+    for o in sc.objects:
+        if o is not root and o.parent is None: o.parent = root
+    root.scale = (200.0/top,)*3          # real-world metres: crown top = 200 m
+    for o in sc.objects:
+        if o.type == 'MESH' and o.data.users == 1:
+            for f in o.data.polygons: pass
+    bpy.ops.export_scene.gltf(filepath=OUT, export_format='GLB', export_apply=True, export_materials='EXPORT',
+                              export_yup=True, export_draco_mesh_compression_enable=True)
+    print('EXPORTED', OUT); raise SystemExit
+if '--views8' in sys.argv:          # silhouette renders matching ref/turn_*.png framing
+    S = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'ref', 'silhouettes.json'))) if False else _json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'ref', 'silhouettes.json')))
+    hp = sum(330 - v['top'] for v in S['views'])/8; cx0 = S['cx0']; pxpu = hp/HW
+    sc.render.engine = 'BLENDER_WORKBENCH'; sc.display.shading.light = 'FLAT'; sc.display.shading.color_type = 'SINGLE'
+    sc.display.shading.single_color = (1, 1, 1); sc.view_settings.view_transform = 'Standard'
+    for o in list(sc.objects):
+        if o.type == 'MESH' and o.name.startswith('Plane'): bpy.data.objects.remove(o)
+    sc.world.node_tree.nodes['Background'].inputs['Color'].default_value = (0, 0, 0, 1)
+    sc.world.node_tree.nodes['Background'].inputs['Strength'].default_value = 1
+    sc.display.shading.background_type = 'VIEWPORT'; sc.display.shading.background_color = (0, 0, 0)
+    r.resolution_x, r.resolution_y = 220, 350
+    cd.type = 'ORTHO'; cd.ortho_scale = 350/pxpu; cd.sensor_fit = 'VERTICAL'
+    cd.shift_x = -(cx0 - 110)/350; zc = Z0 + (330 - 175)/pxpu
+    if os.environ.get('FITFRAME'): cd.ortho_scale *= 1.35; zc -= 9
+    AZ = [float(x) for x in os.environ.get('AZLIST', '').split(',') if x] or [-44*i for i in range(8)]
+    for i, azd in enumerate(AZ):
+        a = math.radians(azd); D = 300
+        cam.location = (D*math.sin(a), -D*math.cos(a), zc); cam.rotation_euler = (math.pi/2, 0, a)
+        r.filepath = os.path.splitext(OUT)[0] + f'_v{i}.png'; bpy.ops.render.render(write_still=True)
+    raise SystemExit
+if '--crown' in sys.argv or '--detail' in sys.argv or '--refangle' in sys.argv or '--handoff' in sys.argv:
+    sys.argv.append('--clay')
+CLAY = '--clay' in sys.argv
+if CLAY:
+    clay, _ = mat('Clay', **{'Base Color': (0.62, 0.6, 0.57, 1), 'Roughness': 0.75})
+    clay_glass, _ = mat('ClayGlass', **{'Base Color': (0.9, 0.92, 0.95, 1), 'Roughness': 0.03, 'Transmission Weight': 1.0, 'IOR': 1.45})
+    # clay everything except balcony glass, which stays clear so planting and setbacks read
+    for m in list(bpy.data.materials):
+        if m.name in ('Clay', 'ClayGlass'): continue
+        for o in sc.objects:
+            if o.type != 'MESH': continue
+            for i, sl in enumerate(o.material_slots):
+                if sl.material is m: o.material_slots[i].material = clay_glass if m.name == 'RailGlass' else clay
+    for me in bpy.data.meshes:
+        for i, m in enumerate(me.materials):
+            if m and m.name not in ('Clay', 'ClayGlass'): me.materials[i] = clay_glass if m.name == 'RailGlass' else clay
+    bg.inputs['Color'].default_value = (0.35, 0.36, 0.38, 1); ramp.outputs['Color'].links and L.remove(ramp.outputs['Color'].links[0])
+    bg.inputs['Strength'].default_value = 0.6
+    sc.cycles.samples = 32; sc.view_settings.look = 'None'
+    shots = [('front', (0, -620, 34)), ('threeq', (380, -490, 40)), ('back', (-250, 570, 40))]
+    if '--handoff' in sys.argv:        # clean hi-res clay plates for image-to-image material work
+        zt = Z0 + FLOORS*FH
+        for o in sc.objects:
+            if o.name.startswith('Plane'): o.hide_render = True        # no studio floor: base sits on clean background
+        bg.inputs['Color'].default_value = (0.62, 0.63, 0.65, 1); bg.inputs['Strength'].default_value = 0.9
+        sc.cycles.samples = 160; sc.render.film_transparent = False
+        PL = [('hero_16x9', 2560, 1440, 50, (0, -260, 4), (0, 0, 36)),
+              ('tower_portrait', 1440, 2560, 50, (0, -240, 6), (0, 0, 34)),
+              ('crown_closeup', 2560, 1440, 190, (-105, -228, 6), (3, 0, zt + 1))]
+        for tag, rx, ry, lens, loc, tg in PL:
+            r.resolution_x, r.resolution_y = rx, ry; cd.sensor_fit = 'AUTO'; cd.sensor_width = 36; cd.lens = lens
+            cam.location = loc; cam.rotation_euler = (Vector(tg) - cam.location).to_track_quat('-Z', 'Y').to_euler()
+            r.filepath = os.path.splitext(OUT)[0] + f'_{tag}.png'; bpy.ops.render.render(write_still=True)
+        raise SystemExit
+    if '--refangle' in sys.argv:       # cameras matched to the user's reference shots
+        zt = Z0 + FLOORS*FH
+        REFS = [('refcrown', 190, (-105, -228, 6), (3, 0, zt + 1)),      # worm's-eye crown crop
+                ('reffull', 50, (0, -260, 4), (0, 0, 36))]                  # low front hero
+        for tag, lens, loc, tg in REFS:
+            r.resolution_x, r.resolution_y = (1600, 900) if tag == 'refcrown' else (900, 506)
+            cd.sensor_fit = 'HORIZONTAL'; cd.sensor_width = 36
+            cd.lens = lens; cam.location = loc
+            cam.rotation_euler = (Vector(tg) - cam.location).to_track_quat('-Z', 'Y').to_euler()
+            r.filepath = os.path.splitext(OUT)[0] + f'_{tag}.png'; bpy.ops.render.render(write_still=True)
+        raise SystemExit
+    if '--detail' in sys.argv:
+        for o in sc.objects:
+            pass
+        cd.lens = 120; zt = Z0 + FLOORS*FH
+        DET = [('body', (40, -95, Z0 + 0.5*FLOORS*FH - 4), (0, 0, Z0 + 0.5*FLOORS*FH)),
+               ('podium', (35, -80, 3), (0, 0, Z0 - 1)),
+               ('crown', (50, -110, zt - 6), (0, 0, zt))]
+        for tag, loc, tg in DET:
+            cam.location = loc; cam.rotation_euler = (Vector(tg) - cam.location).to_track_quat('-Z', 'Y').to_euler()
+            r.filepath = os.path.splitext(OUT)[0] + f'_{tag}.png'; bpy.ops.render.render(write_still=True)
+        raise SystemExit
+    if '--crown' in sys.argv:
+        for o in sc.objects:
+            if o.name.startswith(('glaze_', 'rail_', 'roof_rail')): o.hide_render = True
+        ztop = Z0 + FLOORS*FH; tgt = Vector((0, 0, ztop - 2)); cd.lens = 140
+        shots = [(f'c{i}', (180*math.sin(a), -180*math.cos(a), ztop - 14)) for i, a in enumerate((0, 1.2, 2.4, 3.6, 4.8))]
+else:
+    ztop = Z0 + FLOORS*FH
+    shots = [('front', (0, -620, 34)), ('crown', (150*math.sin(-0.4), -150*math.cos(-0.4), ztop - 10))]
+    sc.cycles.samples = 128
+for tag, loc in shots:
+    tg = Vector((0, 0, Z0 + FLOORS*FH - 1)) if tag == 'crown' else tgt
+    if tag == 'crown': cd.lens = 120
+    cam.location = loc; cam.rotation_euler = (tg - cam.location).to_track_quat('-Z', 'Y').to_euler()
+    r.filepath = os.path.splitext(OUT)[0] + f'_{tag}.png'
+    bpy.ops.render.render(write_still=True)
+bpy.ops.wm.save_as_mainfile(filepath=os.path.splitext(OUT)[0] + '.blend')
+print('DONE', OUT)

@@ -14,26 +14,15 @@
  *  - one building: only the 3D tower; the backdrop is the tower-free sky plate
  */
 import * as THREE from 'three'
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
-import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js'
-import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
-import { EffectComposer, RenderPass, EffectPass, BloomEffect, ToneMappingEffect, ToneMappingMode } from 'postprocessing'
+import { EffectComposer, RenderPass, EffectPass, BloomEffect, ToneMappingEffect, ToneMappingMode, Effect } from 'postprocessing'
+import { loadTower, addLook, TOWER } from './tower'
 
 export const HERO3D = {
-  /** Isabella v3: v2 geometry with the render's diffuse light baked into lightmaps, plants fitted. */
-  model: './models/isabella_v3.glb',
-  modelMobile: './models/isabella_v3.glb',
-  /**
-   * Baked lighting (v3 handoff). The maps already hold the diffuse light, so the direct lights drop
-   * to a whisper (otherwise light counts twice); the sky env stays for the glossy sheen and glass.
-   * gain: tune 0.4–1.5 by eye against the render. Set json to '' to fall back to live lights.
-   */
-  lightmaps: { json: './models/lightmaps/lightmaps.json', gain: 0.85, keyLight: 0.25, fillLight: 0.1 },
-  /** crown top in the GLB, metres (handoff says 200; v2 measures 195.8) */
-  height: 196,
+  /** crown top above the ground, metres (measured from the model at load) */
+  height: 210,
   /** a little narrower than the reference camera so the crown doesn't foreshorten away */
   fov: 40,
-  /** distance from the axis to the tower's front face, metres (v2 drum reaches z ≈ 33) */
+  /** distance from the axis to the tower's front face, metres (measured from the model at load) */
   frontRadius: 32,
   /** eye height as a fraction of the tower: handoff reference camera is 4.5 m up, level */
   eye: 0.0225,
@@ -44,26 +33,10 @@ export const HERO3D = {
   swayMax: 12,
   /** design rotateX (deg) → camera pitch (deg). 0: pitching makes the verticals converge (reads as a lean) */
   tiltGain: 0,
-  /** handoff asks for Neutral at about −1.3 stops; real-time has no light bounce, so we sit a little higher */
-  exposure: 0.62,
-  /**
-   * Cycles bounces the LED and amber soffit light onto the pearl bands; a real-time renderer
-   * doesn't, so the bands get that warm bounce as a soft emissive term instead.
-   */
-  fasciaBounce: { color: '#ffa338', intensity: 0.3, envMapIntensity: 0.3 },
+  /** ACES exposure (the material library's tuning value, src/hero3d/tower.ts) */
+  exposure: TOWER.exposure,
   /** the client rejected glow: at most a very tight, low bloom on the hottest LED points */
   bloom: { intensity: 0.06, threshold: 2.2, smoothing: 0.1 },
-  /** reflections: a plain blue-hour gradient (handoff: not a photo HDRI) */
-  envIntensity: 2.1,
-  /** handoff strengths; matched by material name prefix */
-  emissive: { LED_Amber: 3, Soffit_Amber: 2.2, Interior_Ceiling: 4, Interior_Wall: 1.1, PartyWall: 0.8, Lobby_Interior: 2.5 } as Record<string, number>,
-  /** handoff: LED colour (1, 0.55, 0.2); party walls get a faint warm glow */
-  ledColor: [1, 0.55, 0.2] as [number, number, number],
-  partyWallGlow: '#3a2414',
-  /** handoff: transparent glass, opacity ~0.5, roughness 0.05 (transmission is too costly on the web) */
-  glass: { opacity: 0.58, railOpacity: 0.18, roughness: 0.05, color: '#8fb0f0' },
-  /** handoff: satin pearl, must not read as glossy plastic; clearcoat capped */
-  fasciaClearcoatMax: 0.5,
   /** base sinks into the plate: alpha fade over the bottom metres */
   baseFade: 10,
   /**
@@ -77,7 +50,8 @@ export const HERO3D = {
   bandPx: 70,
   featherPx: 90,
   traceColor: '#F4B03E',
-  floorHeight: 7.06, // 2.33 x 3.03 m (README_HANDOFF)
+  /** storey height, metres (slab to slab in the model); the scan band's floor lines start at the lowest slab */
+  floorHeight: 3.5,
 }
 
 const U = {
@@ -87,6 +61,7 @@ const U = {
   uFeather: { value: 10 },
   uLineW: { value: 0.4 },
   uFloorH: { value: HERO3D.floorHeight },
+  uFloorO: { value: 0 },
   uTrace: { value: new THREE.Color(HERO3D.traceColor) },
   uBaseFade: { value: HERO3D.baseFade },
   uGround: { value: 0 },
@@ -99,7 +74,7 @@ const U = {
 const PARS = /* glsl */ `
 varying vec3 vIsaW;
 varying vec3 vIsaN;
-uniform float uScanY, uScanOn, uBand, uFeather, uLineW, uFloorH, uBaseFade, uGround, uGroundR0, uGroundR1, uGroundBelow;
+uniform float uScanY, uScanOn, uBand, uFeather, uLineW, uFloorH, uFloorO, uBaseFade, uGround, uGroundR0, uGroundR1, uGroundBelow;
 uniform vec3 uTrace;
 uniform vec2 uGroundE;
 float isaGrid(float v){ float w = fwidth(v); return 1.0 - smoothstep(0.0, 1.5 * w, abs(fract(v - 0.5) - 0.5)); }
@@ -112,7 +87,7 @@ const POST = /* glsl */ `
   float band = smoothstep(uScanY, uScanY + uLineW * 2.0, y) * (1.0 - smoothstep(uScanY + uBand, uScanY + uBand + uFeather, y)) * on;
   if (band > 0.001) {
     // thin gold line work over the real render: floor lines and mullions only, no tint
-    float floors = isaGrid(y / uFloorH);
+    float floors = isaGrid((y - uFloorO) / uFloorH);
     float a1 = atan(vIsaW.z, vIsaW.x) / 6.2831853 * 72.0;
     float a2 = atan(-vIsaW.z, -vIsaW.x) / 6.2831853 * 72.0;
     float mull = fwidth(a1) < 36.0 ? isaGrid(a1) : isaGrid(a2);
@@ -133,14 +108,15 @@ const POST = /* glsl */ `
 }
 `
 
-function patch(mat: THREE.Material, emissiveFromVertexColor: boolean) {
-  const m = mat as THREE.MeshPhysicalMaterial
-  if (emissiveFromVertexColor) {
-    m.vertexColors = true
-    // vertex colour drives the room light only, not the base colour
-    if (!m.emissive || m.emissive.getHex() === 0) m.emissive = new THREE.Color(1, 0.75, 0.45)
-  }
-  m.onBeforeCompile = (sh) => {
+/** Adds the scan band and the base / ground fade on top of the material library's own shader hooks. */
+const patched = new WeakSet<THREE.Material>()
+function patch(m: THREE.Material) {
+  if (patched.has(m)) return
+  patched.add(m)
+  const prev = m.onBeforeCompile
+  const prevKey = m.customProgramCacheKey
+  m.onBeforeCompile = (sh, r) => {
+    prev.call(m, sh, r)
     Object.assign(sh.uniforms, U)
     sh.vertexShader = sh.vertexShader
       .replace('#include <common>', '#include <common>\nvarying vec3 vIsaW;\nvarying vec3 vIsaN;')
@@ -155,72 +131,12 @@ function patch(mat: THREE.Material, emissiveFromVertexColor: boolean) {
           vIsaW = (modelMatrix * p).xyz;
           vIsaN = normalize(mat3(modelMatrix) * nn); }`,
       )
-    let f = sh.fragmentShader.replace('#include <common>', '#include <common>\n' + PARS)
-    if (emissiveFromVertexColor) {
-      // README: emissive = vertex colour (baked per apartment); keep the diffuse neutral
-      f = f.replace('#include <color_fragment>', '')
-      f = f.replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n#ifdef USE_COLOR\ntotalEmissiveRadiance *= vColor.rgb;\n#endif')
-    }
-    f = f.replace('#include <opaque_fragment>', '#include <opaque_fragment>\n' + POST)
-    sh.fragmentShader = f
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', '#include <common>\n' + PARS)
+      .replace('#include <opaque_fragment>', '#include <opaque_fragment>\n' + POST)
   }
-  m.customProgramCacheKey = () => 'isa3d-' + (emissiveFromVertexColor ? 'vc' : 'std')
+  m.customProgramCacheKey = () => 'isa3d-' + prevKey.call(m)
   m.needsUpdate = true
-}
-
-/** ~2,400 objects → one mesh per material (README performance note) */
-function mergeByMaterial(root: THREE.Object3D) {
-  root.updateMatrixWorld(true)
-  const groups = new Map<THREE.Material, THREE.BufferGeometry[]>()
-  const sig = new Map<THREE.Material, string>()
-  root.traverse((o) => {
-    const m = o as THREE.Mesh
-    if (!m.isMesh || Array.isArray(m.material)) return
-    const g = m.geometry.clone().applyMatrix4(m.matrixWorld)
-    const s = Object.keys(g.attributes).sort().join()
-    const mat = m.material as THREE.Material
-    const key = sig.get(mat)
-    if (key !== undefined && key !== s) {
-      // keep only the attributes every piece shares
-      for (const n of Object.keys(g.attributes)) if (!key.split(',').includes(n)) g.deleteAttribute(n)
-    }
-    if (!sig.has(mat)) sig.set(mat, s)
-    if (!groups.has(mat)) groups.set(mat, [])
-    groups.get(mat)!.push(g.index ? g : g)
-  })
-  const out = new THREE.Group()
-  for (const [mat, geos] of groups) {
-    const common = Object.keys(geos[0].attributes).filter((n) => geos.every((g) => n in g.attributes))
-    geos.forEach((g) => Object.keys(g.attributes).forEach((n) => !common.includes(n) && g.deleteAttribute(n)))
-    const indexed = geos.every((g) => g.index)
-    const list = indexed ? geos : geos.map((g) => (g.index ? g.toNonIndexed() : g))
-    const merged = mergeGeometries(list, false)
-    if (!merged) continue
-    const mesh = new THREE.Mesh(merged, mat)
-    mesh.name = mat.name
-    out.add(mesh)
-  }
-  return out
-}
-
-/** A plain blue-hour sky as an equirect texture: deep blue overhead, a softer blue at the horizon, dark below. */
-function blueGradientEnv() {
-  const c = document.createElement('canvas')
-  c.width = 512
-  c.height = 256
-  const g = c.getContext('2d')!
-  const grad = g.createLinearGradient(0, 0, 0, 256)
-  grad.addColorStop(0, '#0d2a6b')
-  grad.addColorStop(0.35, '#1f4a99')
-  grad.addColorStop(0.49, '#6f8fca')
-  grad.addColorStop(0.5, '#3a3d52')
-  grad.addColorStop(1, '#0e0c10')
-  g.fillStyle = grad
-  g.fillRect(0, 0, 512, 256)
-  const t = new THREE.CanvasTexture(c)
-  t.mapping = THREE.EquirectangularReflectionMapping
-  t.colorSpace = THREE.SRGBColorSpace
-  return t
 }
 
 function applyFraming(cam: THREE.PerspectiveCamera, o: { top: number; bot: number; sx: number; az: number; tilt: number }, frameW: number, frameH: number) {
@@ -380,18 +296,10 @@ async function start() {
   renderer.setClearColor(0x000000, 0)
   renderer.setPixelRatio(Math.min(layout.maxDpr, devicePixelRatio * (parseFloat(document.documentElement.style.zoom) || 1)))
   renderer.setSize(layout.frameW, layout.frameH, false)
-  renderer.toneMappingExposure = HERO3D.exposure
 
   const scene = new THREE.Scene()
-  const pmrem = new THREE.PMREMGenerator(renderer)
-  // handoff: reflections from a plain blue-hour gradient, not a photo HDRI
-  scene.environment = pmrem.fromEquirectangular(blueGradientEnv()).texture
-  scene.environmentIntensity = HERO3D.envIntensity
-  // handoff: only a soft fill plus a warm key from front-left; the building's own glow does the rest
-  const key = new THREE.DirectionalLight('#ffd6a8', 1.2)
-  key.position.set(-220, 180, 300)
-  const fill = new THREE.HemisphereLight('#7d8fc4', '#2a1d14', 0.35)
-  scene.add(key, fill)
+  // dusk HDRI reflections + warm key / cool rim, as the material library was tuned (redraw once it lands)
+  addLook(scene, () => { last = '' })
 
   const camera = new THREE.PerspectiveCamera(HERO3D.fov, layout.frameW / layout.frameH, 1, 5000)
 
@@ -399,114 +307,30 @@ async function start() {
   const composer = new EffectComposer(renderer, { frameBufferType: THREE.HalfFloatType, alpha: true, multisampling: layout.name === 'mobile' ? 2 : 4 } as any)
   composer.addPass(new RenderPass(scene, camera))
   const bloom = new BloomEffect({ mipmapBlur: true, intensity: HERO3D.bloom.intensity, luminanceThreshold: HERO3D.bloom.threshold, luminanceSmoothing: HERO3D.bloom.smoothing })
-  composer.addPass(new EffectPass(camera, bloom, new ToneMappingEffect({ mode: ToneMappingMode.NEUTRAL })))
+  // exposure is applied in the chain (postprocessing's tone mapping ignores renderer.toneMappingExposure)
+  const exposure = new THREE.Uniform(HERO3D.exposure)
+  const exposureFx = new Effect('Exposure',
+    'uniform float exposure;\nvoid mainImage(const in vec4 inputColor, const in vec2 uv, out vec4 outputColor) { outputColor = vec4(inputColor.rgb * exposure, inputColor.a); }',
+    { uniforms: new Map([['exposure', exposure]]) })
+  composer.addPass(new EffectPass(camera, exposureFx, bloom, new ToneMappingEffect({ mode: ToneMappingMode.ACES_FILMIC })))
 
-  const draco = new DRACOLoader().setDecoderPath('./draco/')
-  const [gltf, lm] = await Promise.all([
-    new GLTFLoader().setDRACOLoader(draco).loadAsync(layout.name === 'mobile' ? HERO3D.modelMobile : HERO3D.model),
-    HERO3D.lightmaps.json ? fetch(HERO3D.lightmaps.json).then((r) => (r.ok ? r.json() : null)).catch(() => null) : Promise.resolve(null),
-  ])
-  // Baked parts get their own copy of the material before merging, so they merge only with each
-  // other and keep their second UV set (the merge drops attributes the group doesn't share).
-  const baked = new Map<THREE.Material, { file: string; lightMapIntensity: number }>()
-  if (lm) {
-    const copies = new Map<string, THREE.Material>()
-    gltf.scene.traverse((o) => {
-      const m = o as THREE.Mesh
-      if (!m.isMesh || !m.geometry.attributes.uv1) return
-      // multi-material parts load as a Group named LM_* with child meshes
-      const key = Object.keys(lm).find((k) => m.name === k || m.parent?.name === k)
-      if (!key) return
-      const swap = (mat: THREE.Material) => {
-        const id = key + '|' + mat.uuid
-        if (!copies.has(id)) { const c = mat.clone(); c.name = mat.name; copies.set(id, c); baked.set(c, lm[key]) }
-        return copies.get(id)!
-      }
-      m.material = Array.isArray(m.material) ? m.material.map(swap) : swap(m.material)
-    })
-  }
-  const tower = mergeByMaterial(gltf.scene)
-  if (baked.size) {
-    const tl = new THREE.TextureLoader()
-    const tex = new Map<string, THREE.Texture>()
-    tower.traverse((o) => {
-      const m = o as THREE.Mesh
-      const e = m.isMesh ? baked.get(m.material as THREE.Material) : undefined
-      if (!e) return
-      if (!tex.has(e.file)) {
-        const t = tl.load('./models/' + e.file, () => { last = '' })
-        t.flipY = false // glTF UV convention
-        t.colorSpace = THREE.SRGBColorSpace // stored sRGB-encoded
-        t.channel = 1 // TEXCOORD_1
-        tex.set(e.file, t)
-      }
-      const mat = m.material as THREE.MeshStandardMaterial
-      mat.lightMap = tex.get(e.file)!
-      mat.lightMapIntensity = e.lightMapIntensity * HERO3D.lightmaps.gain
-      mat.userData.lmBase = e.lightMapIntensity
-      // the bake already holds the soffit/LED bounce, so the v2 stand-in (a warm emissive) goes
-      if (mat.name.startsWith('Fascia')) mat.emissiveIntensity = 0
-      mat.needsUpdate = true
-    })
-    key.intensity = HERO3D.lightmaps.keyLight
-    fill.intensity = HERO3D.lightmaps.fillLight
-  }
+  const t = await loadTower(layout.name === 'mobile')
+  const tower = t.root
+  HERO3D.height = t.height
+  HERO3D.frontRadius = t.frontRadius
+  U.uFloorO.value = t.floorBase
   tower.traverse((o) => {
     const m = o as THREE.Mesh
-    if (!m.isMesh) return
-    const mat = m.material as THREE.MeshPhysicalMaterial
-    const name = mat.name || ''
-    const k = Object.entries(HERO3D.emissive).find(([n]) => name.startsWith(n))?.[1]
-    if (k !== undefined && 'emissiveIntensity' in mat) mat.emissiveIntensity = k
-    if (/^(Glass|RailGlass)/.test(name)) {
-      mat.transmission = 0
-      mat.transparent = true
-      mat.opacity = name.startsWith('Rail') ? HERO3D.glass.railOpacity : HERO3D.glass.opacity
-      mat.depthWrite = false
-      mat.roughness = HERO3D.glass.roughness
-      mat.metalness = 0
-      if (name === 'Glass') mat.color.set(HERO3D.glass.color)
-    }
-    if (/^LED/.test(name) && mat.emissive) mat.emissive.setRGB(...HERO3D.ledColor)
-    if (name.startsWith('Fascia') && 'clearcoat' in mat) {
-      mat.clearcoat = Math.min(mat.clearcoat, HERO3D.fasciaClearcoatMax)
-      mat.emissive.set(HERO3D.fasciaBounce.color)
-      // baked parts carry the real bounce in their lightmap
-      mat.emissiveIntensity = mat.lightMap ? 0 : HERO3D.fasciaBounce.intensity
-      // the bands are satin, not mirrors: they keep a little sky, the glass carries the rest
-      mat.envMapIntensity = HERO3D.fasciaBounce.envMapIntensity
-    }
-    if (name.startsWith('PartyWall') && mat.emissive) mat.emissive.set(HERO3D.partyWallGlow)
-    patch(m.material as THREE.Material, /^Interior_/.test(name) && !!m.geometry.attributes.color)
+    if (m.isMesh) for (const mat of Array.isArray(m.material) ? m.material : [m.material]) patch(mat)
   })
   scene.add(tower)
-  // does this model bring its own floor?
-  let hasGround = false
-  tower.traverse((o) => {
-    const m = o as THREE.Mesh
-    if (m.isMesh && /^(Plaza|Ground|Water|Terrain|Landscape|Floor)/i.test((m.material as THREE.Material).name || '')) hasGround = true
-  })
-  U.uGround.value = hasGround ? 1 : 0
-  // the ground's outline (plaza ellipse) for the edge fade
-  if (hasGround) {
-    const gb = new THREE.Box3()
-    tower.traverse((o) => {
-      const m = o as THREE.Mesh
-      if (m.isMesh && /^(Plaza|Ground|Water|Terrain|Landscape|Floor)/i.test((m.material as THREE.Material).name || '')) {
-        m.geometry.computeBoundingBox()
-        gb.union(m.geometry.boundingBox!)
-      }
-    })
-    U.uGroundE.value.set(Math.max(Math.abs(gb.min.x), gb.max.x, 1), Math.max(Math.abs(gb.min.z), gb.max.z, 1))
-  }
+  // the model brings its own site: keep the base whole, fade the ground's far edge into the backdrop
+  U.uGround.value = 1
+  U.uGroundE.value.copy(t.groundHalf)
   ;(window as any).__isa3d = {
-    scene, renderer, camera, composer, HERO3D, layout: layout.name, U, baked: baked.size,
-    /** look-dev: change the lightmap gain live */
-    setLightmapGain(g: number) {
-      HERO3D.lightmaps.gain = g
-      tower.traverse((o) => { const m = (o as THREE.Mesh).material as THREE.MeshStandardMaterial | undefined; if (m?.userData?.lmBase) m.lightMapIntensity = m.userData.lmBase * g })
-      last = ''
-    },
+    scene, renderer, camera, composer, HERO3D, layout: layout.name, U,
+    /** look-dev: change the exposure live */
+    setExposure(e: number) { exposure.value = e; last = '' },
     render: () => { last = '' },
     /** look-dev: render from the handoff's reference camera (4.5 m up, 212 m back, level) and return a PNG */
     refShot() {

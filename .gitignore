@@ -4,7 +4,16 @@ dist/
 .vite/
 
 # local-only: 3D production files, design source, older hero build, archive
-blender/
+# blender/: scripts, json and credits are tracked; working files, renders and big props stay local
+blender/*
+!blender/*.py
+!blender/*.json
+!blender/*.md
+!blender/props/
+blender/props/*
+!blender/props/*.mjs
+*.blend
+*.blend1
 design/
 isabella-hero/
 archive/
@@ -19,3 +28,8 @@ archive/
 # dev-only look-dev tower export (from the scratchpad .blend), never shipped
 public/assets/3d/lookdev/
 
+
+# local-only: heavy QA renders, reference imagery, experiments
+docs/qa/
+docs/refs/
+experiments/

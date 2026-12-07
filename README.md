@@ -25,5 +25,8 @@ Opening `public/index.html` straight from disk or from GitHub won't show the 3D:
 
 - `public/index.html`, `public/mobile.html`: the design export (desktop and phone), served as is
 - `public/site.js`, `site.css`, `mobile.js`, `ready.js`, `fit.js`: behaviour and fixes on top of the design
-- `src/hero3d/mount.ts`: the 3D hero (three.js); look settings at the top in `HERO3D`
-- `public/models/`: the tower (`isabella_v3.glb`) and its baked lightmaps
+- `src/hero3d/mount.ts`: the 3D hero (three.js); framing settings at the top in `HERO3D`
+- `src/hero3d/tower.ts`: loads the one tower model for the hero and the journey (placement, light rig, exposure)
+- `src/hero3d/materials.ts`: the material library, swapped onto the model by Blender material name
+- `public/assets/3d/web/`: the tower (`tower_desktop.glb`, `tower_mobile.glb`: Draco, instanced roof garden, baked AO), made by `blender/export_web.py`
+- `public/assets/3d/`: HDRI, textures and props the materials use
